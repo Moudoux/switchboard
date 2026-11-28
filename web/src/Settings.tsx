@@ -33,7 +33,10 @@ export function Settings({ sso, ssoResult }: { sso: AuthStatus["sso"]; ssoResult
         <>
           <h2>Single sign-on</h2>
           <p className="muted">
-            Only an account linked here can sign in. It's recognised by the provider and its user id, not by email.
+            {sso?.autoRegister
+              ? "Anyone the provider lets through can sign in, and is linked here the first time. Unlinking an account only lasts until it signs in again; to keep someone out, change who may use this client at the provider."
+              : "Only an account linked here can sign in."}{" "}
+            An account is recognised by the provider and its user id, not by email.
           </p>
           {result?.ok && <p>{result.text}</p>}
           {identities.length > 0 && (

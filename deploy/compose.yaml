@@ -16,6 +16,10 @@ services:
       # SWITCHBOARD_OIDC_CLIENT_ID: switchboard
       # SWITCHBOARD_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
       # SWITCHBOARD_OIDC_BUTTON_LABEL: Sign in with Pocket ID
+      # Link accounts at their first sign-in; then the provider's access settings decide who
+      # gets in. Optionally also require one of these groups in the ID token:
+      # SWITCHBOARD_OIDC_AUTO_REGISTER: "true"
+      # SWITCHBOARD_OIDC_ALLOWED_GROUPS: switchboard
       # When the provider's certificate is from your own CA:
       # SWITCHBOARD_OIDC_CA_FILE: /certs/lan-ca.pem
       # Once your account is linked, offer only single sign-on (enroll links keep working):

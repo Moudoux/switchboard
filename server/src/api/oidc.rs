@@ -24,13 +24,20 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
-use openidconnect::core::{CoreClient, CoreProviderMetadata, CoreResponseType};
-use openidconnect::{
-    AccessTokenHash, AsyncHttpClient, AuthenticationFlow, AuthorizationCode, ClientId, CsrfToken,
-    EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpRequest, HttpResponse, IssuerUrl, Nonce,
-    OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
+use openidconnect::core::{
+    CoreAuthDisplay, CoreAuthPrompt, CoreErrorResponseType, CoreGenderClaim, CoreJsonWebKey,
+    CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreProviderMetadata,
+    CoreResponseType, CoreRevocableToken, CoreRevocationErrorResponse,
+    CoreTokenIntrospectionResponse, CoreTokenType,
 };
-use serde::Deserialize;
+use openidconnect::{
+    AccessTokenHash, AdditionalClaims, AsyncHttpClient, AuthenticationFlow, AuthorizationCode,
+    ClientId, CsrfToken, EmptyExtraTokenFields, EndpointMaybeSet, EndpointNotSet, EndpointSet,
+    HttpRequest, HttpResponse, IdTokenFields, IssuerUrl, Nonce, OAuth2TokenResponse,
+    PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, StandardErrorResponse,
+    StandardTokenResponse,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{ApiError, ApiResult, auth};
@@ -48,7 +55,54 @@ const MAX_FLOWS: usize = 1000;
 const METADATA_TTL: Duration = Duration::from_secs(600);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
-type Client = CoreClient<
+/// The ID token's claims besides the standard ones: only `groups`, which isn't standard but is
+/// what Pocket ID, Authelia, Authentik, Keycloak and others send. Kept as raw JSON, so that a
+/// provider sending something other than a list of names doesn't break signing in.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct ExtraClaims {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    groups: Option<Value>,
+}
+impl AdditionalClaims for ExtraClaims {}
+
+impl ExtraClaims {
+    /// The group names: a list of strings, or a single string.
+    fn groups(&self) -> Vec<String> {
+        match &self.groups {
+            Some(Value::Array(list)) => list
+                .iter()
+                .filter_map(|g| g.as_str().map(str::to_string))
+                .collect(),
+            Some(Value::String(g)) => vec![g.clone()],
+            _ => Vec::new(),
+        }
+    }
+}
+
+type TokenResponse = StandardTokenResponse<
+    IdTokenFields<
+        ExtraClaims,
+        EmptyExtraTokenFields,
+        CoreGenderClaim,
+        CoreJweContentEncryptionAlgorithm,
+        CoreJwsSigningAlgorithm,
+    >,
+    CoreTokenType,
+>;
+
+/// `CoreClient`, with `groups` read from the ID token.
+type Client = openidconnect::Client<
+    ExtraClaims,
+    CoreAuthDisplay,
+    CoreGenderClaim,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJsonWebKey,
+    CoreAuthPrompt,
+    StandardErrorResponse<CoreErrorResponseType>,
+    TokenResponse,
+    CoreTokenIntrospectionResponse,
+    CoreRevocableToken,
+    CoreRevocationErrorResponse,
     EndpointSet,
     EndpointNotSet,
     EndpointNotSet,
@@ -95,6 +149,7 @@ struct Identity {
     issuer: String,
     subject: String,
     label: String,
+    groups: Vec<String>,
 }
 
 /// Why a callback didn't sign in, as the code the GUI shows a message for.
@@ -110,6 +165,8 @@ enum Failure {
     Unlinked,
     /// Linking from Settings, but the session ended meanwhile.
     SignedOut,
+    /// Not in any of the allowed groups.
+    NotAllowed,
 }
 
 impl Failure {
@@ -120,6 +177,7 @@ impl Failure {
             Failure::Failed => "failed",
             Failure::Unlinked => "unlinked",
             Failure::SignedOut => "signed-out",
+            Failure::NotAllowed => "not-allowed",
         }
     }
 }
@@ -165,6 +223,18 @@ impl Oidc {
         &self.config.button_label
     }
 
+    pub fn auto_register(&self) -> bool {
+        self.config.auto_register
+    }
+
+    /// Whether the identity is in one of the allowed groups, when they're set.
+    fn allowed(&self, identity: &Identity) -> bool {
+        match &self.config.allowed_groups {
+            None => true,
+            Some(allowed) => identity.groups.iter().any(|g| allowed.contains(g)),
+        }
+    }
+
     /// The discovery document with the provider's keys, fetched again once it's old.
     async fn metadata(&self) -> anyhow::Result<Arc<CoreProviderMetadata>> {
         let mut cached = self.metadata.lock().await;
@@ -190,7 +260,7 @@ impl Oidc {
     }
 
     fn client(&self, metadata: &CoreProviderMetadata) -> Client {
-        CoreClient::from_provider_metadata(
+        Client::from_provider_metadata(
             metadata.clone(),
             ClientId::new(self.config.client_id.clone()),
             Some(self.config.client_secret.clone()),
@@ -457,6 +527,17 @@ async fn finish(state: &AppState, flow: Option<Flow>, query: Callback) -> Result
             return Err(Failure::Failed);
         }
     };
+    // The groups gate every use of an identity: signing in, linked or not, and linking.
+    if !oidc.allowed(&identity) {
+        tracing::warn!(
+            issuer = identity.issuer,
+            subject = identity.subject,
+            label = identity.label,
+            groups = ?identity.groups,
+            "single sign-on by an identity in none of the allowed groups"
+        );
+        return Err(Failure::NotAllowed);
+    }
     let db_error = |e: sqlx::Error| {
         tracing::error!("single sign-on: database: {e}");
         Failure::Failed
@@ -473,6 +554,18 @@ async fn finish(state: &AppState, flow: Option<Flow>, query: Callback) -> Result
             .await
             .map_err(db_error)?
             .rows_affected();
+            if found == 0 && oidc.auto_register() {
+                let mut tx = state.db.begin().await.map_err(db_error)?;
+                link(&mut *tx, &identity).await.map_err(db_error)?;
+                tx.commit().await.map_err(db_error)?;
+                tracing::info!(
+                    issuer = identity.issuer,
+                    subject = identity.subject,
+                    label = identity.label,
+                    "single sign-on linked automatically"
+                );
+                return Ok(true);
+            }
             if found == 0 {
                 tracing::warn!(
                     issuer = identity.issuer,
@@ -576,6 +669,7 @@ async fn verify(oidc: &Oidc, flow: &Flow, code: String) -> anyhow::Result<Identi
         issuer: claims.issuer().as_str().to_string(),
         subject,
         label,
+        groups: claims.additional_claims().groups(),
     })
 }
 
@@ -641,10 +735,11 @@ mod tests {
     use base64::Engine;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use openidconnect::core::{
-        CoreEdDsaPrivateSigningKey, CoreIdToken, CoreIdTokenClaims, CoreJwsSigningAlgorithm,
+        CoreEdDsaPrivateSigningKey, CoreGenderClaim, CoreJweContentEncryptionAlgorithm,
+        CoreJwsSigningAlgorithm,
     };
     use openidconnect::{
-        AccessToken, Audience, EmptyAdditionalClaims, EndUserUsername, IssuerUrl, JsonWebKeySet,
+        AccessToken, Audience, EndUserUsername, IdToken, IdTokenClaims, IssuerUrl, JsonWebKeySet,
         Nonce, PrivateSigningKey, StandardClaims, SubjectIdentifier,
     };
     use serde_json::{Value, json};
@@ -669,6 +764,10 @@ mod tests {
         url: String,
         key: CoreEdDsaPrivateSigningKey,
         grants: Mutex<HashMap<String, Grant>>,
+        /// The `groups` claim to send, if any.
+        groups: Mutex<Option<Value>>,
+        /// An `iss` to send instead of its own, as another provider would.
+        issuer: Mutex<Option<String>>,
     }
 
     impl Provider {
@@ -688,6 +787,8 @@ mod tests {
                 url,
                 key: CoreEdDsaPrivateSigningKey::from_ed25519_pem(&pem, None).unwrap(),
                 grants: Mutex::new(HashMap::new()),
+                groups: Mutex::new(None),
+                issuer: Mutex::new(None),
             });
             let app = Router::new()
                 .route("/.well-known/openid-configuration", get(discovery))
@@ -756,18 +857,20 @@ mod tests {
             return Err(refuse("invalid_grant"));
         }
         let now = chrono::Utc::now();
-        let claims = CoreIdTokenClaims::new(
-            IssuerUrl::new(p.url.clone()).unwrap(),
+        let issuer = p.issuer.lock().unwrap().clone().unwrap_or(p.url.clone());
+        let groups = p.groups.lock().unwrap().clone();
+        let claims = IdTokenClaims::<super::ExtraClaims, CoreGenderClaim>::new(
+            IssuerUrl::new(issuer).unwrap(),
             vec![Audience::new(CLIENT_ID.into())],
             now + chrono::Duration::minutes(5),
             now,
             StandardClaims::new(SubjectIdentifier::new(grant.sub))
                 .set_preferred_username(Some(EndUserUsername::new("alex".into()))),
-            EmptyAdditionalClaims {},
+            super::ExtraClaims { groups },
         )
         .set_nonce(Some(Nonce::new(grant.nonce)));
         let access = AccessToken::new("access-token".into());
-        let id_token = CoreIdToken::new(
+        let id_token = IdToken::<_, _, CoreJweContentEncryptionAlgorithm, _>::new(
             claims,
             &p.key,
             CoreJwsSigningAlgorithm::EdDsa,
@@ -784,6 +887,12 @@ mod tests {
     }
 
     async fn setup() -> (Arc<Provider>, AppState, Router, std::path::PathBuf) {
+        setup_with(|_| {}).await
+    }
+
+    async fn setup_with(
+        adjust: impl FnOnce(&mut OidcConfig),
+    ) -> (Arc<Provider>, AppState, Router, std::path::PathBuf) {
         rustls::crypto::ring::default_provider()
             .install_default()
             .ok();
@@ -791,6 +900,17 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("switchboard-test-{}.db", uuid::Uuid::now_v7()));
         let db = crate::db::connect(&path).await.unwrap();
+        let mut oidc = OidcConfig {
+            issuer: provider.url.clone(),
+            client_id: CLIENT_ID.into(),
+            client_secret: openidconnect::ClientSecret::new(CLIENT_SECRET.into()),
+            scopes: vec!["email".into()],
+            ca_file: None,
+            button_label: "Sign in with Test".into(),
+            auto_register: false,
+            allowed_groups: None,
+        };
+        adjust(&mut oidc);
         let config = Config {
             listen: String::new(),
             db_path: path.clone(),
@@ -800,14 +920,7 @@ mod tests {
             cookie_secure: false,
             origin: "http://localhost:8080".into(),
             passkey_login: false,
-            oidc: Some(OidcConfig {
-                issuer: provider.url.clone(),
-                client_id: CLIENT_ID.into(),
-                client_secret: openidconnect::ClientSecret::new(CLIENT_SECRET.into()),
-                scopes: vec!["email".into()],
-                ca_file: None,
-                button_label: "Sign in with Test".into(),
-            }),
+            oidc: Some(oidc),
         };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let state = AppState::new(config, db, Default::default(), tx).unwrap();
@@ -834,6 +947,7 @@ mod tests {
     /// What a started sign-in hands the browser: its cookie, and the provider's URL to go to.
     struct Started {
         cookie: String,
+        scope: String,
         state: String,
         nonce: String,
         challenge: String,
@@ -880,9 +994,10 @@ mod tests {
             "http://localhost:8080/api/auth/oidc/callback"
         );
         assert_eq!(q["code_challenge_method"], "S256");
-        assert_eq!(q["scope"], "openid email");
+        assert!(q["scope"].starts_with("openid email"), "{}", q["scope"]);
         Ok(Started {
             cookie,
+            scope: q["scope"].clone(),
             state: q["state"].clone(),
             nonce: q["nonce"].clone(),
             challenge: q["code_challenge"].clone(),
@@ -1163,6 +1278,215 @@ mod tests {
             StatusCode::FORBIDDEN,
             "passkey sign-in is off"
         );
+        std::fs::remove_file(path).ok();
+    }
+
+    async fn status(app: &Router) -> Value {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn auto_register_off_refuses_unlinked_identities() {
+        let (provider, state, app, path) = setup().await;
+        assert_eq!(status(&app).await["sso"]["autoRegister"], false);
+        for _ in 0..2 {
+            let (location, cookies) = round_trip(
+                &provider,
+                &app,
+                json!({ "purpose": "signIn" }),
+                None,
+                "user-1",
+            )
+            .await;
+            assert_eq!(location, "/?sso=unlinked");
+            assert!(!has_session(&cookies));
+        }
+        assert_eq!(count(&state, "oidc_identities").await, 0);
+        assert_eq!(count(&state, "sessions").await, 0);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
+    async fn auto_register_links_and_signs_in() {
+        let (provider, state, app, path) = setup_with(|c| c.auto_register = true).await;
+        assert_eq!(status(&app).await["sso"]["autoRegister"], true);
+        let (location, cookies) = round_trip(
+            &provider,
+            &app,
+            json!({ "purpose": "signIn" }),
+            None,
+            "user-1",
+        )
+        .await;
+        assert_eq!(location, "/");
+        assert!(has_session(&cookies), "{cookies:?}");
+        let (subject, label): (String, String) =
+            sqlx::query_as("SELECT subject, label FROM oidc_identities")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!((subject.as_str(), label.as_str()), ("user-1", "alex"));
+
+        // Signing in again uses the same identity.
+        let (location, _) = round_trip(
+            &provider,
+            &app,
+            json!({ "purpose": "signIn" }),
+            None,
+            "user-1",
+        )
+        .await;
+        assert_eq!(location, "/");
+        assert_eq!(count(&state, "oidc_identities").await, 1);
+        assert_eq!(count(&state, "sessions").await, 2);
+
+        // The provider is a way in by itself, so even the only identity can be removed, and it's
+        // linked again at its next sign-in.
+        sign_in_session(&state, "testsession").await;
+        let res = app
+            .clone()
+            .oneshot(
+                Request::delete("/api/sso/identities/1")
+                    .header(header::COOKIE, "switchboard_session=testsession")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(count(&state, "oidc_identities").await, 0);
+        let (location, _) = round_trip(
+            &provider,
+            &app,
+            json!({ "purpose": "signIn" }),
+            None,
+            "user-1",
+        )
+        .await;
+        assert_eq!(location, "/");
+        assert_eq!(count(&state, "oidc_identities").await, 1);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
+    async fn allowed_groups_pass_and_fail() {
+        let (provider, state, app, path) = setup_with(|c| {
+            c.auto_register = true;
+            c.allowed_groups = Some(vec!["switchboard".into()]);
+            c.scopes.push("groups".into());
+        })
+        .await;
+        let s = start(&app, json!({ "purpose": "signIn" }), None)
+            .await
+            .unwrap();
+        assert!(s.scope.split(' ').any(|x| x == "groups"), "{}", s.scope);
+
+        for groups in [None, Some(json!([])), Some(json!(["family", "media"]))] {
+            *provider.groups.lock().unwrap() = groups.clone();
+            let (location, cookies) = round_trip(
+                &provider,
+                &app,
+                json!({ "purpose": "signIn" }),
+                None,
+                "user-1",
+            )
+            .await;
+            assert_eq!(location, "/?sso=not-allowed", "{groups:?}");
+            assert!(!has_session(&cookies));
+        }
+        assert_eq!(
+            count(&state, "oidc_identities").await,
+            0,
+            "not linked either"
+        );
+
+        *provider.groups.lock().unwrap() = Some(json!(["media", "switchboard"]));
+        let (location, cookies) = round_trip(
+            &provider,
+            &app,
+            json!({ "purpose": "signIn" }),
+            None,
+            "user-1",
+        )
+        .await;
+        assert_eq!(location, "/");
+        assert!(has_session(&cookies));
+        assert_eq!(count(&state, "oidc_identities").await, 1);
+
+        // Once linked, it still needs the group to sign in.
+        *provider.groups.lock().unwrap() = Some(json!(["media"]));
+        let (location, cookies) = round_trip(
+            &provider,
+            &app,
+            json!({ "purpose": "signIn" }),
+            None,
+            "user-1",
+        )
+        .await;
+        assert_eq!(location, "/?sso=not-allowed");
+        assert!(!has_session(&cookies));
+
+        // And to be linked from Settings.
+        sign_in_session(&state, "testsession").await;
+        let (location, _) = round_trip(
+            &provider,
+            &app,
+            json!({ "purpose": "link" }),
+            Some("testsession"),
+            "user-2",
+        )
+        .await;
+        assert_eq!(location, "/settings?sso=not-allowed");
+        assert_eq!(count(&state, "oidc_identities").await, 1);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
+    async fn another_issuer_is_refused() {
+        let (provider, state, app, path) = setup_with(|c| c.auto_register = true).await;
+        // An ID token from another issuer fails the check, so nothing is linked.
+        *provider.issuer.lock().unwrap() = Some("https://other.example.lan".into());
+        let (location, cookies) = round_trip(
+            &provider,
+            &app,
+            json!({ "purpose": "signIn" }),
+            None,
+            "user-1",
+        )
+        .await;
+        assert_eq!(location, "/?sso=failed");
+        assert!(!has_session(&cookies));
+        assert_eq!(count(&state, "oidc_identities").await, 0);
+        std::fs::remove_file(path).ok();
+
+        // The same `sub` linked at another issuer doesn't count for this one.
+        let (provider, state, app, path) = setup().await;
+        sqlx::query("INSERT INTO oidc_identities (issuer, subject, label, created_at) VALUES ('https://other.example.lan', 'user-1', 'alex', 0)")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let (location, cookies) = round_trip(
+            &provider,
+            &app,
+            json!({ "purpose": "signIn" }),
+            None,
+            "user-1",
+        )
+        .await;
+        assert_eq!(location, "/?sso=unlinked");
+        assert!(!has_session(&cookies));
         std::fs::remove_file(path).ok();
     }
 }

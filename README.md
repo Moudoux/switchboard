@@ -50,10 +50,18 @@ Switchboard can sign in through an OpenID Connect provider, with the authorizati
 
 1. In the provider, add a client (confidential, with a secret) with the callback URL `https://<your Switchboard>/api/auth/oidc/callback`, the address in `SWITCHBOARD_ORIGIN` plus that path. The scopes are `openid profile email` unless you change `SWITCHBOARD_OIDC_SCOPES`; only `openid` is needed.
 2. Set `SWITCHBOARD_OIDC_ISSUER`, `SWITCHBOARD_OIDC_CLIENT_ID` and `SWITCHBOARD_OIDC_CLIENT_SECRET_FILE` (or `SWITCHBOARD_OIDC_CLIENT_SECRET`), and restart. When the provider's certificate comes from your own CA, point `SWITCHBOARD_OIDC_CA_FILE` at it.
-3. **Link your account.** Only a linked account can sign in; any other gets an error and no session. An account is the provider's issuer and its user id (`sub`), never the email address. Either:
+3. **Link your account.** Unless auto-registration is on (below), only a linked account can sign in; any other gets an error and no session. An account is the provider's issuer and its user id (`sub`), never the email address. Either:
    - signed in with a passkey, open **Settings** and click **Link single sign-on**, or
    - run `switchboard enroll` and, on its page, choose the single sign-on button instead of registering a passkey.
 4. Optionally, set `SWITCHBOARD_PASSKEY_LOGIN=false`, so the sign-in page only offers single sign-on. Passkeys you have stay registered, and `enroll` still works.
+
+### Letting the provider decide who signs in
+
+With `SWITCHBOARD_OIDC_AUTO_REGISTER=true`, an account that isn't linked yet is linked the first time it signs in, and gets a session. Switchboard has one shared owner, so everyone who signs in can do everything. **The provider's access settings are then the real gate**: limit who may use the client there, such as Pocket ID's allowed user groups for the client. Accounts linked this way show under **Settings** like the others and can be unlinked, but unlinking only lasts until the account signs in again; to keep someone out for good, take their access away at the provider.
+
+`SWITCHBOARD_OIDC_ALLOWED_GROUPS` adds a check in Switchboard too: with a list such as `switchboard,admins`, signing in and linking need one of those names in the ID token's `groups` claim, and the `groups` scope is asked for. This applies to accounts already linked as well. The provider must put group names in the ID token, as Pocket ID, Authelia and Authentik do.
+
+Matching is always by issuer and `sub`. An ID token from another issuer is refused, and an account linked at a former issuer doesn't sign in at the new one.
 
 Senders' tokens on `/api/v1/notify` are not affected.
 
@@ -145,6 +153,8 @@ A failed attempt is retried when it was a network error, a timeout, or HTTP 408,
 | `SWITCHBOARD_OIDC_SCOPES`    | `openid profile email`  | Scopes to ask for, separated by spaces or commas. `openid` is always sent. |
 | `SWITCHBOARD_OIDC_CA_FILE`   | unset                   | A PEM file of CA certificates trusted, besides the system's, when talking to the provider. Deliveries don't use it. |
 | `SWITCHBOARD_OIDC_BUTTON_LABEL` | `Sign in with SSO`   | The sign-in button's text, such as `Sign in with Pocket ID`.            |
+| `SWITCHBOARD_OIDC_AUTO_REGISTER` | `false`             | `true` links an account that isn't linked yet when it signs in, so the provider decides who gets in. |
+| `SWITCHBOARD_OIDC_ALLOWED_GROUPS` | unset              | Comma-separated group names. When set, signing in and linking need one of them in the ID token's `groups` claim, and the `groups` scope is requested. |
 | `TZ`                         | UTC                     | The time zone for quiet hours that don't name one, such as `Europe/Stockholm`. |
 | `RUST_LOG`                   | `switchboard=info`      | Log level.                                                              |
 

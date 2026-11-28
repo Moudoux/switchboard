@@ -32,6 +32,11 @@ pub struct OidcConfig {
     pub ca_file: Option<PathBuf>,
     /// The sign-in button's text, such as "Sign in with Pocket ID".
     pub button_label: String,
+    /// Link an identity that isn't linked yet when it signs in, instead of refusing it. The
+    /// provider's own access rules then decide who gets in.
+    pub auto_register: bool,
+    /// When set, signing in and linking need one of these in the ID token's `groups` claim.
+    pub allowed_groups: Option<Vec<String>>,
 }
 
 impl Config {
@@ -76,11 +81,25 @@ impl Config {
                     !secret.is_empty(),
                     "the OpenID Connect client secret is empty"
                 );
-                let scopes = var("SWITCHBOARD_OIDC_SCOPES", "openid profile email")
-                    .split([' ', ','])
-                    .filter(|s| !s.is_empty() && *s != "openid")
-                    .map(str::to_string)
-                    .collect();
+                let mut scopes: Vec<String> =
+                    var("SWITCHBOARD_OIDC_SCOPES", "openid profile email")
+                        .split([' ', ','])
+                        .filter(|s| !s.is_empty() && *s != "openid")
+                        .map(str::to_string)
+                        .collect();
+                let allowed_groups: Option<Vec<String>> = get("SWITCHBOARD_OIDC_ALLOWED_GROUPS")
+                    .map(|v| {
+                        v.split(',')
+                            .map(str::trim)
+                            .filter(|g| !g.is_empty())
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|g| !g.is_empty());
+                // The groups have to be asked for, or the provider doesn't put them in the token.
+                if allowed_groups.is_some() && !scopes.iter().any(|s| s == "groups") {
+                    scopes.push("groups".to_string());
+                }
                 Some(OidcConfig {
                     issuer,
                     client_id: required("SWITCHBOARD_OIDC_CLIENT_ID")?,
@@ -88,6 +107,11 @@ impl Config {
                     scopes,
                     ca_file: get("SWITCHBOARD_OIDC_CA_FILE").map(PathBuf::from),
                     button_label: var("SWITCHBOARD_OIDC_BUTTON_LABEL", "Sign in with SSO"),
+                    auto_register: parse(
+                        "SWITCHBOARD_OIDC_AUTO_REGISTER",
+                        var("SWITCHBOARD_OIDC_AUTO_REGISTER", "false"),
+                    )?,
+                    allowed_groups,
                 })
             }
         };
@@ -159,6 +183,8 @@ mod tests {
         let oidc = c.oidc.unwrap();
         assert_eq!(oidc.scopes, ["profile", "email"]);
         assert_eq!(oidc.button_label, "Sign in with SSO");
+        assert!(!oidc.auto_register, "off unless asked for");
+        assert_eq!(oidc.allowed_groups, None);
         assert_eq!(oidc.client_secret.secret(), "s3");
         assert!(
             !format!("{oidc:?}").contains("s3"),
@@ -175,13 +201,32 @@ mod tests {
             ("SWITCHBOARD_OIDC_CLIENT_SECRET_FILE", path),
             ("SWITCHBOARD_OIDC_SCOPES", "openid,email groups"),
             ("SWITCHBOARD_PASSKEY_LOGIN", "false"),
+            ("SWITCHBOARD_OIDC_AUTO_REGISTER", "true"),
+            ("SWITCHBOARD_OIDC_ALLOWED_GROUPS", " switchboard, admins ,"),
         ])
         .unwrap();
         std::fs::remove_file(&file).unwrap();
         let oidc = c.oidc.unwrap();
         assert_eq!(oidc.client_secret.secret(), "from-file");
-        assert_eq!(oidc.scopes, ["email", "groups"]);
+        assert_eq!(
+            oidc.scopes,
+            ["email", "groups"],
+            "groups isn't asked for twice"
+        );
         assert!(!c.passkey_login);
+        assert!(oidc.auto_register);
+        assert_eq!(
+            oidc.allowed_groups.as_deref(),
+            Some(&["switchboard".to_string(), "admins".to_string()][..])
+        );
+        let c = config(&[
+            base[0],
+            base[1],
+            ("SWITCHBOARD_OIDC_CLIENT_SECRET", "a"),
+            ("SWITCHBOARD_OIDC_ALLOWED_GROUPS", "switchboard"),
+        ])
+        .unwrap();
+        assert_eq!(c.oidc.unwrap().scopes, ["profile", "email", "groups"]);
 
         assert!(
             config(&[

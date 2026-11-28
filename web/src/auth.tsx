@@ -54,6 +54,11 @@ export function describeSso(code: string): { ok: boolean; text: string } {
         text:
           "That single sign-on account isn't linked to Switchboard, so you weren't signed in. Sign in another way and link it under Settings, or use a link from switchboard enroll.",
       };
+    case "not-allowed":
+      return {
+        ok: false,
+        text: "That single sign-on account isn't in a group allowed to use Switchboard, so you weren't signed in.",
+      };
     case "denied":
       return { ok: false, text: "The single sign-on provider didn't sign you in." };
     case "expired":
@@ -96,7 +101,7 @@ export type AuthStatus = {
   hasIdentities: boolean;
   passkeyLogin: boolean;
   /** Single sign-on, when the server has a provider set up. */
-  sso: { label: string } | null;
+  sso: { label: string; autoRegister: boolean } | null;
 };
 
 function SsoButton({ label, purpose, enrollToken, onError }: {
@@ -129,7 +134,7 @@ export function SignIn({ status, ssoResult, onDone }: { status: AuthStatus; ssoR
   const [error, setError] = useState<string | undefined>(ssoResult && describeSso(ssoResult).text);
   const [busy, setBusy] = useState(false);
   const passkeys = status.passkeyLogin && status.hasPasskeys;
-  if (!status.hasPasskeys && !status.hasIdentities) {
+  if (!status.hasPasskeys && !status.hasIdentities && !status.sso?.autoRegister) {
     return (
       <Shell>
         <p>Nothing is set up to sign in with yet. On the server, run:</p>

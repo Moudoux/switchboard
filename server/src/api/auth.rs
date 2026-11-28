@@ -145,8 +145,9 @@ pub(super) async fn use_enroll_token(
     Ok(used > 0)
 }
 
-/// How many ways in would be left: passkeys while passkey sign-in is on, and identities from the
-/// configured single sign-on provider. `switchboard enroll` always works besides these.
+/// How many ways in would be left: passkeys while passkey sign-in is on, identities from the
+/// configured single sign-on provider, and the provider itself when it links new identities on
+/// its own. `switchboard enroll` always works besides these.
 pub(super) async fn ways_in(
     state: &AppState,
     except_passkey: Option<&str>,
@@ -172,7 +173,8 @@ pub(super) async fn ways_in(
         }
         None => 0,
     };
-    Ok(passkeys + identities)
+    let auto_register = state.oidc.as_ref().is_some_and(|o| o.auto_register());
+    Ok(passkeys + identities + i64::from(auto_register))
 }
 
 pub(super) async fn start_session(state: &AppState, jar: CookieJar) -> ApiResult<CookieJar> {
@@ -205,7 +207,10 @@ async fn status(State(state): State<AppState>, jar: CookieJar) -> ApiResult<Json
         "hasPasskeys": passkeys > 0,
         "hasIdentities": identities > 0,
         "passkeyLogin": state.config.passkey_login,
-        "sso": state.oidc.as_ref().map(|o| json!({ "label": o.button_label() })),
+        "sso": state.oidc.as_ref().map(|o| json!({
+            "label": o.button_label(),
+            "autoRegister": o.auto_register(),
+        })),
     })))
 }
 
