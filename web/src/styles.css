@@ -20,6 +20,9 @@
   --node-http: #4fbf7f;
   --node-dedup: #4fc3c3;
   --node-apprise: #e87fb0;
+  --node-discord: #7f8cf0;
+  --node-ntfy: #9bc25a;
+  --node-claude-monitor: #d6a04a;
   --node-group: #d9875f;
   --held: #b99af0;
   --minimap-mask: rgba(10, 12, 16, 0.6);
@@ -162,8 +165,13 @@ main { flex: 1; min-height: 0; }
 .node.selected { border-color: var(--accent); border-left-color: var(--kind); box-shadow: 0 0 0 1px var(--accent); }
 .node-source { --kind: var(--node-source); }
 .node-filter { --kind: var(--node-filter); padding-right: 2.6rem; }
-.node-http { --kind: var(--node-http); padding-bottom: 1.5rem; }
-.node-apprise { --kind: var(--node-apprise); padding-bottom: 1.5rem; }
+.node-target { padding-bottom: 1.5rem; }
+.node-http { --kind: var(--node-http); }
+.node-apprise { --kind: var(--node-apprise); }
+.node-discord { --kind: var(--node-discord); }
+.node-ntfy { --kind: var(--node-ntfy); }
+.node-claude-monitor { --kind: var(--node-claude-monitor); }
+.node-icon { width: 18px; height: 18px; border-radius: 4px; object-fit: cover; vertical-align: -3px; margin-right: 0.35rem; }
 .node-dedup { --kind: var(--node-dedup); padding-right: 4.2rem; max-width: 18rem; }
 .node-group { --kind: var(--node-group); }
 .node-meta.quiet { color: var(--held); }
@@ -195,7 +203,12 @@ main { flex: 1; min-height: 0; }
 .header-row { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 0.3rem; }
 .callout { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); border-radius: 6px; padding: 0.6rem 0.7rem; font-size: 0.9em; }
 .copy-row { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.4rem; }
-.copy-row code { flex: 1; }
+.copy-row code, .copy-row input { flex: 1; }
+.icon-row { display: flex; gap: 0.5rem; align-items: center; }
+.icon-row input { flex: 1; }
+.icon-preview { width: 28px; height: 28px; flex: none; border-radius: 6px; object-fit: cover; background: var(--panel-2); border: 1px solid var(--border); }
+.n-icon { width: 18px; height: 18px; flex: none; border-radius: 4px; object-fit: cover; }
+.n-icon.large { width: 32px; height: 32px; border-radius: 6px; }
 .tag-match { color: var(--match); font-weight: 600; } .tag-else { color: var(--muted); font-weight: 600; } .tag-fallback { color: var(--fallback); font-weight: 600; }
 .test-result { margin-top: 0.5rem; padding: 0.55rem 0.7rem; border-radius: 6px; border: 1px solid var(--border); font-size: 0.9em; display: flex; flex-direction: column; gap: 0.3rem; }
 .test-result.ok { border-color: var(--ok); } .test-result.bad { border-color: var(--bad); }

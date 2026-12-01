@@ -376,7 +376,7 @@ async fn retry_delivery(
 
 #[derive(Deserialize)]
 struct TestRequest {
-    /// The node type: `http` (the default) or `apprise`.
+    /// The node type: `http` (the default), `discord`, `ntfy`, `claude-monitor` or `apprise`.
     #[serde(default = "default_test_type", rename = "type")]
     kind: String,
     /// The node's data, as in the graph.
@@ -399,6 +399,7 @@ async fn test_target(
         priority: Some(3),
         tags: vec!["test".into()],
         url: None,
+        icon: None,
         data: Default::default(),
     });
     input.validate().map_err(ApiError::bad_request)?;
@@ -417,9 +418,10 @@ async fn test_target(
         priority: input.priority.unwrap_or(3),
         tags: input.tags,
         url: input.url,
+        icon: input.icon.filter(|i| !i.trim().is_empty()),
         data: Value::Object(input.data),
     };
-    let outcome = send::send(&state.http, target, &n.template_value()).await;
+    let outcome = send::send(&state.http, target, &n).await;
     Ok(Json(
         serde_json::to_value(outcome).map_err(ApiError::internal)?,
     ))

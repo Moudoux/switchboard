@@ -33,17 +33,27 @@ pub async fn notify(
             .fetch_optional(&state.db)
             .await?;
     let graph = state.graph();
-    let (node_id, source) = node_id
-        .and_then(|id| graph.source(&id).map(|s| (id, s.name.clone())))
+    let (node_id, source, source_icon) = node_id
+        .and_then(|id| {
+            graph
+                .source(&id)
+                .map(|s| (id, s.name.clone(), s.icon.trim().to_string()))
+        })
         .ok_or_else(|| ApiError::unauthorized("unknown token"))?;
 
     let input = parse(&headers, &body)?;
     input.validate().map_err(ApiError::bad_request)?;
+    let icon = input
+        .icon
+        .as_deref()
+        .map(str::trim)
+        .filter(|i| !i.is_empty())
+        .or((!source_icon.is_empty()).then_some(source_icon.as_str()));
 
     let id = uuid::Uuid::now_v7().to_string();
     sqlx::query(
-        "INSERT INTO notifications (id, source_id, source_name, received_at, title, body, priority, tags, url, data, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received')",
+        "INSERT INTO notifications (id, source_id, source_name, received_at, title, body, priority, tags, url, icon, data, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received')",
     )
     .bind(&id)
     .bind(&node_id)
@@ -54,6 +64,7 @@ pub async fn notify(
     .bind(input.priority.unwrap_or(3))
     .bind(json!(input.tags).to_string())
     .bind(&input.url)
+    .bind(icon)
     .bind(Value::Object(input.data).to_string())
     .execute(&state.db)
     .await?;
@@ -64,7 +75,8 @@ pub async fn notify(
     Ok((StatusCode::ACCEPTED, Json(json!({ "id": id }))))
 }
 
-/// JSON, or for quick shell use, a plain-text body with optional `Title`, `Priority` and `Tags` headers.
+/// JSON, or for quick shell use, a plain-text body with optional `Title`, `Priority`, `Tags`,
+/// `Url` and `Icon` headers.
 fn parse(headers: &HeaderMap, body: &[u8]) -> ApiResult<Input> {
     let content_type = headers
         .get(header::CONTENT_TYPE)
@@ -98,6 +110,7 @@ fn parse(headers: &HeaderMap, body: &[u8]) -> ApiResult<Input> {
                 })
                 .unwrap_or_default(),
             url: header("url"),
+            icon: header("icon"),
             data: Default::default(),
         });
     }

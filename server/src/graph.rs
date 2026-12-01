@@ -10,8 +10,8 @@
 //!   window, and through `duplicate` after that. What they've seen is kept in SQLite.
 //! - `group` nodes bundle targets: everything that reaches one goes on to every target (or
 //!   group) it connects to. A group can also be a target's fallback.
-//! - `http` and `apprise` nodes are targets. Edges leaving by the `fallback` handle go to the
-//!   targets (or groups) tried once this target has given up.
+//! - `http`, `discord`, `ntfy`, `claude-monitor` and `apprise` nodes are targets. Edges leaving
+//!   by the `fallback` handle go to the targets (or groups) tried once this target has given up.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -45,12 +45,19 @@ pub enum NodeKind {
     Dedup(DedupNode),
     Group(GroupNode),
     Http(HttpTarget),
+    Discord(DiscordTarget),
+    Ntfy(NtfyTarget),
+    #[serde(rename = "claude-monitor")]
+    ClaudeMonitor(MonitorTarget),
     Apprise(AppriseTarget),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceNode {
     pub name: String,
+    /// The icon URL for notifications from this source that don't bring their own.
+    #[serde(default)]
+    pub icon: String,
 }
 
 /// Passes everything on to the targets and groups it connects to.
@@ -122,10 +129,25 @@ pub enum Op {
     NotExists,
 }
 
+/// What every target has: a name, a timeout, retries and quiet hours.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetCommon {
+    pub name: String,
+    #[serde(default = "default_timeout")]
+    pub timeout_secs: u64,
+    #[serde(default)]
+    pub retry: RetryPolicy,
+    #[serde(default)]
+    pub quiet_hours: QuietHours,
+}
+
+/// Any HTTP request, built from templates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpTarget {
-    pub name: String,
+    #[serde(flatten)]
+    pub common: TargetCommon,
     #[serde(default = "default_method")]
     pub method: String,
     /// A template, like the header values and the body.
@@ -135,12 +157,99 @@ pub struct HttpTarget {
     /// The request body template. Empty sends no body.
     #[serde(default)]
     pub body: String,
-    #[serde(default = "default_timeout")]
-    pub timeout_secs: u64,
+}
+
+/// A message with an embed, through a Discord channel webhook.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscordTarget {
+    #[serde(flatten)]
+    pub common: TargetCommon,
+    /// The channel webhook, `https://discord.com/api/webhooks/<id>/<token>`. It is a credential.
+    pub webhook_url: String,
+    /// The name the message is posted under. Empty keeps the webhook's own name.
+    #[serde(default = "default_discord_username")]
+    pub username: String,
+    /// Where the notification's icon goes.
     #[serde(default)]
-    pub retry: RetryPolicy,
+    pub icon: DiscordIcon,
+    /// Put in the message, outside the embed, from `mention_priority` up: `@here`, `<@&role id>`, ...
+    #[serde(default = "default_discord_mention")]
+    pub mention: String,
+    /// The lowest priority that mentions; null never does.
+    #[serde(default = "default_mention_priority")]
+    pub mention_priority: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscordIcon {
+    /// The message's avatar, in place of the webhook's.
+    #[default]
+    Avatar,
+    /// A thumbnail in the embed's corner.
+    Thumbnail,
+    None,
+}
+
+fn default_discord_username() -> String {
+    "Switchboard".into()
+}
+
+fn default_discord_mention() -> String {
+    "@here".into()
+}
+
+fn default_mention_priority() -> Option<i64> {
+    Some(5)
+}
+
+/// A push to the ntfy app, through ntfy.sh or a self-hosted ntfy server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NtfyTarget {
+    #[serde(flatten)]
+    pub common: TargetCommon,
+    #[serde(default = "default_ntfy_server")]
+    pub server: String,
+    pub topic: String,
+    /// An access token (`tk_...`) for a reserved topic or a server with access control. A credential.
     #[serde(default)]
-    pub quiet_hours: QuietHours,
+    pub token: String,
+    /// Send the notification's tags; ntfy shows emoji short codes among them as emoji.
+    #[serde(default = "yes")]
+    pub tags: bool,
+    /// Render the body as Markdown (in the web app and on Android).
+    #[serde(default)]
+    pub markdown: bool,
+}
+
+fn default_ntfy_server() -> String {
+    "https://ntfy.sh".into()
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The Claude Monitor's 320x240 screen, through its `/display` endpoint.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorTarget {
+    #[serde(flatten)]
+    pub common: TargetCommon,
+    /// The board's address, such as `http://192.168.1.51`.
+    pub url: String,
+    /// The body's text size, 1 (small) to 4.
+    #[serde(default = "default_monitor_size")]
+    pub text_size: u8,
+    /// A small grey line under the body with the source's name.
+    #[serde(default = "yes")]
+    pub show_source: bool,
+}
+
+fn default_monitor_size() -> u8 {
+    2
 }
 
 /// Sends through an [Apprise API](https://github.com/caronc/apprise-api) server, which reaches
@@ -148,7 +257,8 @@ pub struct HttpTarget {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppriseTarget {
-    pub name: String,
+    #[serde(flatten)]
+    pub common: TargetCommon,
     /// The Apprise API server, such as `http://apprise:8000`.
     pub url: String,
     /// Apprise URLs to notify (stateless), such as `tgram://bot/chat`. Used when `key` is empty.
@@ -169,12 +279,6 @@ pub struct AppriseTarget {
     /// Extra request headers, such as Authorization for a server behind a proxy. Values are templates.
     #[serde(default)]
     pub headers: Vec<Header>,
-    #[serde(default = "default_timeout")]
-    pub timeout_secs: u64,
-    #[serde(default)]
-    pub retry: RetryPolicy,
-    #[serde(default)]
-    pub quiet_hours: QuietHours,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,40 +298,41 @@ fn default_apprise_body() -> String {
     "{{ n.text }}".into()
 }
 
-/// A target node of either kind.
+/// A target node of any kind.
 #[derive(Debug, Clone, Copy)]
 pub enum Target<'a> {
     Http(&'a HttpTarget),
+    Discord(&'a DiscordTarget),
+    Ntfy(&'a NtfyTarget),
+    ClaudeMonitor(&'a MonitorTarget),
     Apprise(&'a AppriseTarget),
 }
 
 impl<'a> Target<'a> {
-    pub fn name(self) -> &'a str {
+    pub fn common(self) -> &'a TargetCommon {
         match self {
-            Target::Http(t) => &t.name,
-            Target::Apprise(t) => &t.name,
+            Target::Http(t) => &t.common,
+            Target::Discord(t) => &t.common,
+            Target::Ntfy(t) => &t.common,
+            Target::ClaudeMonitor(t) => &t.common,
+            Target::Apprise(t) => &t.common,
         }
+    }
+
+    pub fn name(self) -> &'a str {
+        &self.common().name
     }
 
     pub fn retry(self) -> &'a RetryPolicy {
-        match self {
-            Target::Http(t) => &t.retry,
-            Target::Apprise(t) => &t.retry,
-        }
+        &self.common().retry
     }
 
     pub fn quiet_hours(self) -> &'a QuietHours {
-        match self {
-            Target::Http(t) => &t.quiet_hours,
-            Target::Apprise(t) => &t.quiet_hours,
-        }
+        &self.common().quiet_hours
     }
 
     pub fn timeout_secs(self) -> u64 {
-        match self {
-            Target::Http(t) => t.timeout_secs,
-            Target::Apprise(t) => t.timeout_secs,
-        }
+        self.common().timeout_secs
     }
 }
 
@@ -361,10 +466,11 @@ impl Graph {
                     routing.passed.push(id.clone());
                     (HANDLE_NEW, HANDLE_NEW)
                 }),
-                NodeKind::Http(_) | NodeKind::Apprise(_) => {
+                k if k.as_target().is_some() => {
                     routing.targets.push(id.clone());
                     continue; // only fallback edges leave a target; the engine follows those
                 }
+                _ => continue,
             };
             for edge in self.edges_from(&id) {
                 let follows = match follow {
@@ -425,7 +531,14 @@ impl Graph {
                 ));
             }
             match &node.kind {
-                NodeKind::Source(_) | NodeKind::Group(_) => {}
+                NodeKind::Group(_) => {}
+                NodeKind::Source(s) => {
+                    if !s.icon.trim().is_empty() && !is_http_url(&s.icon) {
+                        errors.push(format!(
+                            "source \"{name}\": the icon must be an http(s) URL"
+                        ));
+                    }
+                }
                 NodeKind::Filter(f) => {
                     for c in &f.conditions {
                         if let Err(e) = c.check() {
@@ -448,11 +561,10 @@ impl Graph {
                 }
                 NodeKind::Apprise(t) => {
                     check_target_common(&mut errors, name, Target::Apprise(t));
-                    match reqwest::Url::parse(t.url.trim()) {
-                        Ok(u) if matches!(u.scheme(), "http" | "https") => {}
-                        _ => errors.push(format!(
+                    if !is_http_url(&t.url) {
+                        errors.push(format!(
                             "target \"{name}\" needs the Apprise API server's http(s) URL"
-                        )),
+                        ));
                     }
                     let key = t.key.trim();
                     let urls = t.urls.iter().filter(|u| !u.trim().is_empty()).count();
@@ -485,6 +597,67 @@ impl Graph {
                         }
                     }
                     check_headers(&mut errors, name, &t.headers);
+                }
+                NodeKind::Discord(t) => {
+                    check_target_common(&mut errors, name, Target::Discord(t));
+                    if !is_http_url(&t.webhook_url) {
+                        errors.push(format!("target \"{name}\" needs the channel's webhook URL"));
+                    }
+                    // Discord refuses these names with a 400.
+                    let username = t.username.trim().to_lowercase();
+                    if username.chars().count() > 80
+                        || username.contains("discord")
+                        || username.contains("clyde")
+                    {
+                        errors.push(format!(
+                            "target \"{name}\": the username must be at most 80 characters, without \"discord\" or \"clyde\""
+                        ));
+                    }
+                    if t.mention.chars().count() > 200 {
+                        errors.push(format!(
+                            "target \"{name}\": the mention is longer than 200 characters"
+                        ));
+                    }
+                    if t.mention_priority.is_some_and(|p| !(1..=5).contains(&p)) {
+                        errors.push(format!(
+                            "target \"{name}\": the mention priority must be 1 to 5"
+                        ));
+                    }
+                }
+                NodeKind::Ntfy(t) => {
+                    check_target_common(&mut errors, name, Target::Ntfy(t));
+                    if !is_http_url(&t.server) {
+                        errors.push(format!(
+                            "target \"{name}\" needs the ntfy server's http(s) URL"
+                        ));
+                    }
+                    let topic = t.topic.trim();
+                    if topic.is_empty()
+                        || topic.len() > 64
+                        || !topic
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                    {
+                        errors.push(format!(
+                            "target \"{name}\": a topic is 1-64 letters, digits, _ and -"
+                        ));
+                    }
+                    if t.token.trim().contains(char::is_whitespace) {
+                        errors.push(format!(
+                            "target \"{name}\": the access token can't contain spaces"
+                        ));
+                    }
+                }
+                NodeKind::ClaudeMonitor(t) => {
+                    check_target_common(&mut errors, name, Target::ClaudeMonitor(t));
+                    if !is_http_url(&t.url) {
+                        errors.push(format!(
+                            "target \"{name}\" needs the board's address, such as http://192.168.1.51"
+                        ));
+                    }
+                    if !(1..=4).contains(&t.text_size) {
+                        errors.push(format!("target \"{name}\": the text size must be 1 to 4"));
+                    }
                 }
                 NodeKind::Http(t) => {
                     check_target_common(&mut errors, name, Target::Http(t));
@@ -530,8 +703,9 @@ impl Graph {
                     matches!(handle, None | Some(HANDLE_NEW | HANDLE_DUPLICATE))
                 }
                 (NodeKind::Group(_), to) => handle.is_none() && to.delivers(),
-                (NodeKind::Http(_) | NodeKind::Apprise(_), to) => {
-                    to.delivers() && handle == Some(HANDLE_FALLBACK)
+                (from, to) => {
+                    // A target: its only output is the fallback.
+                    from.as_target().is_some() && to.delivers() && handle == Some(HANDLE_FALLBACK)
                 }
             };
             if !ok {
@@ -562,6 +736,11 @@ fn check_target_common(errors: &mut Vec<String>, name: &str, t: Target<'_>) {
     }
 }
 
+/// An absolute http or https URL.
+pub fn is_http_url(s: &str) -> bool {
+    reqwest::Url::parse(s.trim()).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+}
+
 fn check_headers(errors: &mut Vec<String>, name: &str, headers: &[Header]) {
     for h in headers {
         if reqwest::header::HeaderName::from_bytes(h.name.as_bytes()).is_err() {
@@ -580,14 +759,16 @@ impl NodeKind {
             NodeKind::Filter(f) => &f.name,
             NodeKind::Dedup(d) => &d.name,
             NodeKind::Group(g) => &g.name,
-            NodeKind::Http(t) => &t.name,
-            NodeKind::Apprise(t) => &t.name,
+            other => other.as_target().map_or("", |t| t.name()),
         }
     }
 
     pub fn as_target(&self) -> Option<Target<'_>> {
         match self {
             NodeKind::Http(t) => Some(Target::Http(t)),
+            NodeKind::Discord(t) => Some(Target::Discord(t)),
+            NodeKind::Ntfy(t) => Some(Target::Ntfy(t)),
+            NodeKind::ClaudeMonitor(t) => Some(Target::ClaudeMonitor(t)),
             NodeKind::Apprise(t) => Some(Target::Apprise(t)),
             _ => None,
         }
@@ -604,7 +785,7 @@ impl NodeKind {
             NodeKind::Filter(_) => "filter",
             NodeKind::Dedup(_) => "dedupe",
             NodeKind::Group(_) => "group",
-            NodeKind::Http(_) | NodeKind::Apprise(_) => "target",
+            _ => "target",
         }
     }
 }
@@ -623,7 +804,7 @@ impl Condition {
     fn check(&self) -> Result<(), String> {
         let known = matches!(
             self.field.as_str(),
-            "title" | "body" | "priority" | "tags" | "source" | "url"
+            "title" | "body" | "priority" | "tags" | "source" | "url" | "icon"
         ) || self
             .field
             .strip_prefix("data.")
@@ -721,6 +902,7 @@ mod tests {
             priority,
             tags: tags.iter().map(|t| t.to_string()).collect(),
             url: None,
+            icon: None,
             data: json!({"printer": {"bed": 80}}),
         }
     }
@@ -890,5 +1072,40 @@ mod tests {
             });
         }
         assert_eq!(bad.validate().len(), 2, "{:?}", bad.validate());
+    }
+
+    #[test]
+    fn validates_dedicated_targets() {
+        let g: Graph = serde_json::from_value(json!({
+            "nodes": [
+                {"id": "src", "type": "source", "data": {"name": "NAS", "icon": "https://example.com/nas.png"}},
+                {"id": "d", "type": "discord", "data": {"name": "Discord", "webhookUrl": "https://discord.com/api/webhooks/1/a"}},
+                {"id": "n", "type": "ntfy", "data": {"name": "Phone", "topic": "alerts"}},
+                {"id": "m", "type": "claude-monitor", "data": {"name": "Desk", "url": "http://192.168.1.51"}}
+            ],
+            "edges": [
+                {"id": "e1", "source": "src", "target": "d"},
+                {"id": "e2", "source": "d", "target": "n", "sourceHandle": "fallback"},
+                {"id": "e3", "source": "n", "target": "m", "sourceHandle": "fallback"}
+            ]
+        }))
+        .unwrap();
+        assert!(g.validate().is_empty(), "{:?}", g.validate());
+        assert_eq!(g.route("src", &note(3, &[]), |_| false).targets, ["d"]);
+        assert_eq!(g.fallbacks("d"), ["n"]);
+        assert_eq!(g.target("m").unwrap().timeout_secs(), 10);
+
+        let bad: Graph = serde_json::from_value(json!({
+            "nodes": [
+                {"id": "src", "type": "source", "data": {"name": "NAS", "icon": "nas.png"}},
+                {"id": "d", "type": "discord", "data": {"name": "Discord", "webhookUrl": "", "username": "My Discord bot", "mentionPriority": 7}},
+                {"id": "n", "type": "ntfy", "data": {"name": "Phone", "topic": "no spaces", "server": "ntfy.sh"}},
+                {"id": "m", "type": "claude-monitor", "data": {"name": "Desk", "url": "192.168.1.51", "textSize": 9}}
+            ],
+            "edges": [{"id": "e1", "source": "d", "target": "src", "sourceHandle": "fallback"}]
+        }))
+        .unwrap();
+        // The icon, 3 for Discord, 2 for ntfy, 2 for the monitor and the edge.
+        assert_eq!(bad.validate().len(), 9, "{:?}", bad.validate());
     }
 }

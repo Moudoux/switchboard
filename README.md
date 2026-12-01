@@ -18,8 +18,10 @@ A sender only ever needs one URL and one token. Changing where notifications end
 - **Routing graph:** draw sources, filters and targets in the GUI with [React Flow](https://reactflow.dev). Filters route on priority, tags, title, body, source or anything in the notification's `data`, with a `match` and an `else` output.
 - **Deduplication:** a dedupe node lets a notification through once and sends repeats with the same key down a `duplicate` branch, or nowhere, for a time window.
 - **Quiet hours:** each target can hold its notifications until morning, or drop them, with urgent ones still going through. Times follow the target's time zone and daylight saving.
+- **Built-in targets:** Discord (an embed through a channel webhook, coloured by priority, with an optional mention for urgent ones), ntfy (push to the phone app, ntfy.sh or self-hosted) and the Claude Monitor display each have their own short form in the GUI.
+- **Icons:** give each source an icon in the GUI, and a notification can bring its own instead. Discord shows it as the avatar or in the embed, ntfy on Android, and HTTP templates get it as `n.icon`.
 - **Apprise:** a native target for an [Apprise API](https://github.com/caronc/apprise-api) server reaches Telegram, ntfy, email, Pushover, Matrix and the 100+ other services Apprise supports.
-- **Flexible HTTP targets:** the URL, headers and body are [Jinja templates](https://docs.rs/minijinja), so one target type covers webhooks, Discord, ntfy, Home Assistant, Gotify, Slack and most other services. Presets for a generic webhook, Discord, ntfy and the Claude Monitor display are built in.
+- **Flexible HTTP targets:** the URL, headers and body are [Jinja templates](https://docs.rs/minijinja), so one target type covers webhooks, Home Assistant, Gotify, Slack and most other services.
 - **Retries and fallbacks:** each target retries with exponential backoff and jitter, honours `Retry-After`, and gives up after a number of attempts or a length of time. When a target gives up, the notification goes on to its fallback targets.
 - **Survives restarts:** everything is in SQLite. After a crash or restart, unrouted notifications are routed and interrupted deliveries are sent again.
 - **History:** every notification, delivery and attempt, with HTTP status, error and response, live in the GUI. Filter it by target, status or text. Redeliver a notification or retry a single delivery with one click.
@@ -83,6 +85,7 @@ curl -X POST https://notify.example.lan/api/v1/notify \
 | `priority` | 1–5             | 1 is lowest, 5 is urgent. Default 3.                        |
 | `tags`     | list of strings |                                                             |
 | `url`      | string          | A link the notification is about.                           |
+| `icon`     | string          | An http(s) image URL. Default: the source's icon.           |
 | `data`     | object          | Anything else, for filters and templates.                   |
 
 [SENDING-NOTIFICATIONS.md](SENDING-NOTIFICATIONS.md) is a self-contained guide to sending, with examples in Python, Node and shell, written so that an agent or a script's author can follow it without reading anything else.
@@ -99,12 +102,16 @@ echo "nightly backup failed" | curl -X POST https://notify.example.lan/api/v1/no
 
 ## Routing
 
-- **Source:** where notifications come in. Connect it to filters, groups or targets.
-- **Filter:** a list of conditions, all or any of which must match. A notification leaves through `match` when it passes and `else` when it doesn't. Fields are `title`, `body`, `priority`, `tags`, `source`, `url` and `data.<path>`, such as `data.printer.bed`. Text comparisons ignore case, and `tags contains x` means one of the tags is `x`.
+- **Source:** where notifications come in. Connect it to filters, groups or targets. It can have an icon URL, used for notifications that don't send their own `icon`. The icon a notification got is stored with it, so changing a source's icon later doesn't change past ones.
+- **Filter:** a list of conditions, all or any of which must match. A notification leaves through `match` when it passes and `else` when it doesn't. Fields are `title`, `body`, `priority`, `tags`, `source`, `url`, `icon` and `data.<path>`, such as `data.printer.bed`. Text comparisons ignore case, and `tags contains x` means one of the tags is `x`.
 - **Dedupe:** works out a key for each notification from a template (by default the source, title and body). The first notification with a key leaves through `new`. One with the same key leaves through `duplicate` while the last one that went through `new` is less than the window old. Leave `duplicate` unconnected to drop repeats. What a dedupe node has seen is kept in the database, so it survives restarts. A notification that only a dedupe node stopped is shown as a **duplicate** in the history, with a link to the original.
 - **Group:** bundles targets. Everything that reaches a group goes on to every target and group connected to its output, so a source or filter needs one edge to reach them all, and a target's `fallback` can lead to a whole group. A group's output connects only to targets and groups.
-- **HTTP target:** sends a request. Connect its bottom `fallback` handle to other targets or groups to try them once it gives up.
-- **Apprise target:** sends to an Apprise API server, either to a list of [Apprise URLs](https://github.com/caronc/apprise/wiki) (`POST /notify/`) or to a configuration saved on the server by its key, with an optional tag (`POST /notify/<key>`). The title and body are templates. Priority 4 is sent as Apprise's `warning`, 5 as `failure`, and the rest as `info`. Apprise answers `424` when a service failed or no URL matched the tag, and that is retried. A retry notifies every URL again, so give a service its own target when duplicates matter.
+- **Discord target:** posts to a channel webhook. The embed has the title (linked to `url`), the body (cut at 4,096 characters), a colour by priority, and the source and tags in the footer. Set the name it posts as, where the icon goes (avatar, embed thumbnail or nowhere), and a mention (`@here`, `@everyone`, `<@&role id>`) for priority 5, 4 and up, everything or nothing. Discord's `429` is retried after its `Retry-After`.
+- **ntfy target:** publishes to a topic on ntfy.sh or your own server, with an optional access token. Priorities 1–5 are ntfy's own, `url` opens on a tap, the icon is shown on Android, and tags can be sent (ntfy shows emoji names as emoji). A new target gets a random topic, because anyone who knows a topic's name can read it on ntfy.sh.
+- **Claude Monitor target:** draws the title in a colour by priority, the body and the source on the board's 320×240 screen through `POST <address>/display`. The board can't show images, so it has no icon.
+- **HTTP target:** sends any request, built from templates. Targets made from the old Discord, ntfy and Claude Monitor templates show a **Convert** button that turns them into the matching target, keeping their connections, retries and quiet hours.
+- Every target has a bottom `fallback` handle: connect it to other targets or groups to try them once it gives up.
+- **Apprise target:** sends to an Apprise API server, either to a list of [Apprise URLs](https://github.com/caronc/apprise/wiki) (`POST /notify/`) or to a configuration saved on the server by its key, with an optional tag (`POST /notify/<key>`). The title and body are templates. Priority 4 is sent as Apprise's `warning`, 5 as `failure`, and the rest as `info`. Apprise answers `424` when a service failed or no URL matched the tag, and that is retried. A retry notifies every URL again, so give a service its own target when duplicates matter. The Apprise API takes no image per message, so icons aren't sent.
 
 A notification reaching the same target by two paths is delivered to it once.
 
@@ -114,7 +121,7 @@ Every target can have quiet hours: a daily period, such as 22:00 to 07:00, on th
 
 ### Templates
 
-The URL, header values and body of a target are templates. The notification is `n`:
+The URL, header values and body of an HTTP target, and the title and body of an Apprise target, are templates. The notification is `n`:
 
 | Variable                         | Value                                     |
 |----------------------------------|-------------------------------------------|
@@ -123,6 +130,7 @@ The URL, header values and body of a target are templates. The notification is `
 | `n.priority`                     | 1–5                                       |
 | `n.tags`                         | list                                      |
 | `n.url`                          | text, or none                             |
+| `n.icon`                         | the icon URL, or none                     |
 | `n.data`                         | the `data` object; missing keys are empty |
 | `n.source.name`, `n.source.id`   | the source                                |
 | `n.receivedAt`, `n.receivedAtMs` | RFC 3339 time, and Unix milliseconds      |

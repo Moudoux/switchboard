@@ -4,7 +4,21 @@
 // only output is "fallback", to another target or a group.
 
 import { Handle, Position, useNodeConnections, type Node, type NodeProps } from "@xyflow/react";
-import { formatDuration, type AppriseData, type DedupData, type FilterData, type GroupData, type HttpData, type QuietHours, type SourceData } from "../api";
+import type { ReactNode } from "react";
+import {
+  formatDuration,
+  type AppriseData,
+  type DedupData,
+  type DiscordData,
+  type FilterData,
+  type GroupData,
+  type HttpData,
+  type MonitorData,
+  type NtfyData,
+  type QuietHours,
+  type SourceData,
+  type TargetData,
+} from "../api";
 import { opLabel } from "./conditions";
 
 type Flags = { hasToken?: boolean; stats?: { delivered: number; failed: number } };
@@ -14,12 +28,18 @@ export type DedupNodeT = Node<DedupData, "dedup">;
 export type GroupNodeT = Node<GroupData, "group">;
 export type HttpNodeT = Node<HttpData & Flags, "http">;
 export type AppriseNodeT = Node<AppriseData & Flags, "apprise">;
+export type DiscordNodeT = Node<DiscordData & Flags, "discord">;
+export type NtfyNodeT = Node<NtfyData & Flags, "ntfy">;
+export type MonitorNodeT = Node<MonitorData & Flags, "claude-monitor">;
 
 export function SourceNode({ data, selected }: NodeProps<SourceNodeT>) {
   return (
     <div className={`node node-source ${selected ? "selected" : ""}`}>
       <div className="node-kind">Source</div>
-      <div className="node-title">{data.name}</div>
+      <div className="node-title">
+        {data.icon?.trim() && <img className="node-icon" src={data.icon.trim()} alt="" referrerPolicy="no-referrer" />}
+        {data.name}
+      </div>
       <div className={`node-meta ${data.hasToken ? "" : "warn"}`}>
         {data.hasToken ? "Token set" : "No token yet"}
       </div>
@@ -106,23 +126,30 @@ function Stats({ stats }: Flags) {
   );
 }
 
-const presetIcon: Record<string, string> = { discord: "D", "claude-monitor": "M", ntfy: "N", webhook: "↗" };
-
-export function HttpNode({ data, selected }: NodeProps<HttpNodeT>) {
-  let host = data.url;
-  try {
-    host = new URL(data.url).host || data.url;
-  } catch {
-    /* a template or unfinished URL */
-  }
+/** The card every target shares: its kind, name, a few lines of its own, retries and the fallback handle. */
+function TargetCard({
+  kind,
+  letter,
+  label,
+  data,
+  selected,
+  children,
+}: {
+  kind: string;
+  letter: string;
+  label: string;
+  data: TargetData & Flags;
+  selected: boolean;
+  children: ReactNode;
+}) {
   return (
-    <div className={`node node-http ${selected ? "selected" : ""}`}>
+    <div className={`node node-target node-${kind} ${selected ? "selected" : ""}`}>
       <Handle type="target" position={Position.Left} />
       <div className="node-kind">
-        <span className="preset-icon">{presetIcon[data.preset ?? "webhook"] ?? "↗"}</span> Target · {data.method}
+        <span className="preset-icon">{letter}</span> Target · {label}
       </div>
       <div className="node-title">{data.name}</div>
-      <div className="node-meta mono">{host}</div>
+      {children}
       <div className="node-meta">
         {data.retry.maxAttempts} attempts within {Math.round(data.retry.giveUpAfterSecs / 60)} min
       </div>
@@ -131,6 +158,59 @@ export function HttpNode({ data, selected }: NodeProps<HttpNodeT>) {
       <div className="handle-label handle-label-fallback">fallback</div>
       <Handle type="source" id="fallback" position={Position.Bottom} className="handle-fallback" />
     </div>
+  );
+}
+
+/** The host of a URL, or the text itself while it's a template or unfinished. */
+function host(url: string): string {
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url;
+  }
+}
+
+// HTTP targets made from the old presets keep their letter until they're converted.
+const presetIcon: Record<string, string> = { discord: "D", "claude-monitor": "M", ntfy: "N", webhook: "↗" };
+
+export function HttpNode({ data, selected }: NodeProps<HttpNodeT>) {
+  return (
+    <TargetCard kind="http" letter={presetIcon[data.preset ?? "webhook"] ?? "↗"} label={data.method} data={data} selected={selected}>
+      <div className="node-meta mono">{host(data.url)}</div>
+    </TargetCard>
+  );
+}
+
+export function DiscordNode({ data, selected }: NodeProps<DiscordNodeT>) {
+  // Not the webhook URL itself: its last part is the token.
+  const set = /\/api\/webhooks\/\d+\//.test(data.webhookUrl);
+  return (
+    <TargetCard kind="discord" letter="D" label="Discord" data={data} selected={selected}>
+      <div className={`node-meta ${set ? "" : "warn"}`}>{set ? "webhook set" : "no webhook URL yet"}</div>
+      {data.mentionPriority !== null && data.mention.trim() && (
+        <div className="node-meta">
+          {data.mention.trim()} at priority {data.mentionPriority === 5 ? "5" : `${data.mentionPriority}+`}
+        </div>
+      )}
+    </TargetCard>
+  );
+}
+
+export function NtfyNode({ data, selected }: NodeProps<NtfyNodeT>) {
+  return (
+    <TargetCard kind="ntfy" letter="N" label="ntfy" data={data} selected={selected}>
+      <div className="node-meta mono" title={data.topic}>
+        {host(data.server)}/{data.topic}
+      </div>
+    </TargetCard>
+  );
+}
+
+export function MonitorNode({ data, selected }: NodeProps<MonitorNodeT>) {
+  return (
+    <TargetCard kind="claude-monitor" letter="M" label="Claude Monitor" data={data} selected={selected}>
+      <div className="node-meta mono">{host(data.url)}</div>
+    </TargetCard>
   );
 }
 
@@ -141,22 +221,20 @@ export function AppriseNode({ data, selected }: NodeProps<AppriseNodeT>) {
     ? `config ${data.key}${data.tag.trim() ? ` · tag ${data.tag}` : ""}`
     : urls.map((u) => u.split("://")[0] + "://").join(" ") || "no URLs yet";
   return (
-    <div className={`node node-apprise ${selected ? "selected" : ""}`}>
-      <Handle type="target" position={Position.Left} />
-      <div className="node-kind">
-        <span className="preset-icon">A</span> Target · Apprise
-      </div>
-      <div className="node-title">{data.name}</div>
+    <TargetCard kind="apprise" letter="A" label="Apprise" data={data} selected={selected}>
       <div className="node-meta mono">{where}</div>
-      <div className="node-meta">
-        {data.retry.maxAttempts} attempts within {Math.round(data.retry.giveUpAfterSecs / 60)} min
-      </div>
-      <QuietLine q={data.quietHours} />
-      <Stats stats={data.stats} />
-      <div className="handle-label handle-label-fallback">fallback</div>
-      <Handle type="source" id="fallback" position={Position.Bottom} className="handle-fallback" />
-    </div>
+    </TargetCard>
   );
 }
 
-export const nodeTypes = { source: SourceNode, filter: FilterNode, dedup: DedupNode, group: GroupNode, http: HttpNode, apprise: AppriseNode };
+export const nodeTypes = {
+  source: SourceNode,
+  filter: FilterNode,
+  dedup: DedupNode,
+  group: GroupNode,
+  http: HttpNode,
+  discord: DiscordNode,
+  ntfy: NtfyNode,
+  "claude-monitor": MonitorNode,
+  apprise: AppriseNode,
+};

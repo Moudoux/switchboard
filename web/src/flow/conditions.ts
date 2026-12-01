@@ -1,6 +1,6 @@
 import type { Op } from "../api";
 
-export const fields = ["title", "body", "priority", "tags", "source", "url"] as const;
+export const fields = ["title", "body", "priority", "tags", "source", "url", "icon"] as const;
 
 export const ops: { op: Op; label: string; needsValue: boolean }[] = [
   { op: "eq", label: "=", needsValue: true },

@@ -1,4 +1,4 @@
-import type { AppriseData, DedupData, FilterData, GroupData, QuietHours, RetryPolicy, SourceData, TargetData } from "../api";
+import type { AppriseData, DedupData, DiscordData, FilterData, GroupData, HttpData, MonitorData, NtfyData, QuietHours, RetryPolicy, SourceData, TargetData, TargetType } from "../api";
 
 export const defaultRetry: RetryPolicy = {
   maxAttempts: 8,
@@ -19,143 +19,139 @@ export const defaultQuietHours = (): QuietHours => ({
 });
 
 /** An unguessable ntfy topic. crypto.getRandomValues also works outside a secure context. */
-function randomTopic(): string {
+export function randomTopic(): string {
   const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
   const bytes = crypto.getRandomValues(new Uint8Array(20));
   return "switchboard-" + Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
 }
 
 export type Preset = {
-  id: string;
-  type: "http" | "apprise";
+  type: TargetType;
   label: string;
   description: string;
   make: () => TargetData;
 };
 
+const common = (name: string) => ({
+  name,
+  timeoutSecs: 10,
+  retry: { ...defaultRetry },
+  quietHours: defaultQuietHours(),
+});
+
+export const newDiscord = (): DiscordData => ({
+  ...common("Discord"),
+  webhookUrl: "",
+  username: "Switchboard",
+  icon: "avatar",
+  mention: "@here",
+  mentionPriority: 5,
+});
+
+export const newNtfy = (): NtfyData => ({
+  ...common("ntfy"),
+  server: "https://ntfy.sh",
+  // Anyone who knows a topic's name can read it on ntfy.sh, so start with an unguessable one.
+  topic: randomTopic(),
+  token: "",
+  tags: true,
+  markdown: false,
+});
+
+export const newMonitor = (): MonitorData => ({
+  ...common("Claude Monitor"),
+  // The Pi's containers can't resolve .local names; use the board's IP, shown on its screen.
+  url: "http://192.168.1.51",
+  textSize: 2,
+  showSource: true,
+  retry: { maxAttempts: 5, initialBackoffSecs: 10, maxBackoffSecs: 120, giveUpAfterSecs: 1800 },
+});
+
 // Templates are MiniJinja (Jinja2). The notification is `n`; see the template help in the inspector.
+export const newWebhook = (): HttpData => ({
+  ...common("Webhook"),
+  method: "POST",
+  url: "https://",
+  headers: [],
+  body: "{{ n|tojson }}",
+});
+
+export const newApprise = (): AppriseData => ({
+  ...common("Apprise"),
+  url: "http://apprise:8000",
+  urls: [""],
+  key: "",
+  tag: "",
+  title: "{{ n.title or n.source.name }}",
+  body: "{{ n.text }}",
+  format: "text",
+  headers: [],
+  timeoutSecs: 30,
+});
+
 export const presets: Preset[] = [
   {
-    id: "webhook",
-    type: "http",
-    label: "Webhook",
-    description: "POST the whole notification as JSON to any URL",
-    make: () => ({
-      name: "Webhook",
-      method: "POST",
-      url: "https://",
-      headers: [],
-      body: "{{ n|tojson }}",
-      timeoutSecs: 10,
-      retry: { ...defaultRetry },
-      quietHours: defaultQuietHours(),
-      preset: "webhook",
-    }),
-  },
-  {
-    id: "discord",
-    type: "http",
+    type: "discord",
     label: "Discord",
     description: "A message with an embed, coloured by priority, through a channel webhook",
-    make: () => ({
-      name: "Discord",
-      method: "POST",
-      url: "https://discord.com/api/webhooks/…",
-      headers: [],
-      body: `{
-  "username": "Switchboard",
-  {% if n.priority >= 5 %}"content": "@here",{% endif %}
-  "embeds": [{
-    "title": {{ (n.title or n.source.name)[:256]|tojson }},
-    {% if n.body %}"description": {{ n.body[:4000]|tojson }},{% endif %}
-    {% if n.url %}"url": {{ n.url|tojson }},{% endif %}
-    "color": {{ [9807270, 3447003, 5793266, 15105570, 15548997][n.priority - 1] }},
-    "footer": {"text": {{ (n.source.name ~ (" · " ~ n.tags|join(", ") if n.tags else ""))|tojson }}},
-    "timestamp": {{ n.receivedAt|tojson }}
-  }]
-}`,
-      timeoutSecs: 10,
-      retry: { ...defaultRetry },
-      quietHours: defaultQuietHours(),
-      preset: "discord",
-    }),
+    make: newDiscord,
   },
   {
-    id: "ntfy",
-    type: "http",
+    type: "ntfy",
     label: "ntfy",
     description: "Push to the ntfy app on a phone, through ntfy.sh or your own ntfy server",
-    make: () => ({
-      name: "ntfy",
-      method: "POST",
-      // JSON publishing goes to the server's root, with the topic in the body.
-      url: "https://ntfy.sh",
-      headers: [],
-      body: `{# Anyone who knows a topic's name can read it on ntfy.sh, so keep the random one.
-   Subscribe to it in the ntfy app. For a reserved topic or your own server with
-   access control, add a header "Authorization" with "Bearer tk_…". #}
-{
-  "topic": ${JSON.stringify(randomTopic())},
-  "title": {{ (n.title or n.source.name)|tojson }},
-  "message": {{ (n.body or n.title or n.source.name)[:4000]|tojson }},
-  "priority": {{ n.priority }},
-  {% if n.url %}"click": {{ n.url|tojson }},{% endif %}
-  "tags": {{ n.tags|tojson }}
-}`,
-      timeoutSecs: 10,
-      retry: { ...defaultRetry },
-      quietHours: defaultQuietHours(),
-      preset: "ntfy",
-    }),
+    make: newNtfy,
   },
   {
-    id: "claude-monitor",
-    type: "http",
+    type: "claude-monitor",
     label: "Claude Monitor",
     description: "Show it on the Claude Monitor's 320×240 screen",
-    make: () => ({
-      name: "Claude Monitor",
-      method: "POST",
-      // The Pi's containers can't resolve .local names; use the board's IP, shown on its screen.
-      url: "http://192.168.1.51/display",
-      headers: [],
-      body: `{
-  "title": {{ (n.title or n.source.name)[:40]|tojson }},
-  "color": {{ ["grey", "white", "cyan", "orange", "red"][n.priority - 1]|tojson }},
-  "lines": [
-    {{ (n.body or "")|tojson }},
-    {"text": {{ n.source.name|tojson }}, "size": 1, "color": "grey"}
-  ]
-}`,
-      timeoutSecs: 10,
-      retry: { maxAttempts: 5, initialBackoffSecs: 10, maxBackoffSecs: 120, giveUpAfterSecs: 1800 },
-      quietHours: defaultQuietHours(),
-      preset: "claude-monitor",
-    }),
+    make: newMonitor,
   },
   {
-    id: "apprise",
     type: "apprise",
     label: "Apprise",
-    description: "Telegram, ntfy, email, Pushover and 100+ more, through an Apprise API server",
-    make: (): AppriseData => ({
-      name: "Apprise",
-      url: "http://apprise:8000",
-      urls: [""],
-      key: "",
-      tag: "",
-      title: "{{ n.title or n.source.name }}",
-      body: "{{ n.text }}",
-      format: "text",
-      headers: [],
-      timeoutSecs: 30,
-      retry: { ...defaultRetry },
-      quietHours: defaultQuietHours(),
-    }),
+    description: "Telegram, email, Pushover and 100+ more, through an Apprise API server",
+    make: newApprise,
+  },
+  {
+    type: "http",
+    label: "Webhook",
+    description: "Any HTTP request, with a URL, headers and body built from templates",
+    make: newWebhook,
   },
 ];
 
-export const newSource = (): SourceData => ({ name: "New source" });
+/**
+ * A target made from one of the old HTTP presets, as its own kind of target: the address and
+ * credentials carried over, with the name, retries and quiet hours. Null when it isn't one.
+ */
+export function convertPreset(d: HttpData): { type: TargetType; data: TargetData } | null {
+  const kept = { name: d.name, timeoutSecs: d.timeoutSecs, retry: d.retry, quietHours: d.quietHours ?? defaultQuietHours() };
+  const known = (url: string) => (/^https?:\/\/[^…{]+$/.test(url.trim()) ? url.trim() : "");
+  switch (d.preset) {
+    case "discord":
+      return { type: "discord", data: { ...newDiscord(), ...kept, webhookUrl: known(d.url) } };
+    case "ntfy": {
+      const topic = /"topic":\s*"([-\w]{1,64})"/.exec(d.body)?.[1];
+      const auth = d.headers.find((h) => h.name.toLowerCase() === "authorization")?.value ?? "";
+      const token = /^Bearer\s+(\S+)$/.exec(auth.trim())?.[1] ?? "";
+      return {
+        type: "ntfy",
+        data: { ...newNtfy(), ...kept, server: known(d.url) || "https://ntfy.sh", ...(topic ? { topic } : {}), token },
+      };
+    }
+    case "claude-monitor":
+      return {
+        type: "claude-monitor",
+        data: { ...newMonitor(), ...kept, url: known(d.url).replace(/\/display\/?$/, "") || newMonitor().url },
+      };
+    default:
+      return null;
+  }
+}
+
+export const newSource = (): SourceData => ({ name: "New source", icon: "" });
 export const newGroup = (): GroupData => ({ name: "Group" });
 export const newDedup = (): DedupData => ({
   name: "Dedupe",

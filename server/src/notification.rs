@@ -14,6 +14,9 @@ pub struct Input {
     pub tags: Vec<String>,
     /// A link the notification is about.
     pub url: Option<String>,
+    /// An http(s) URL of an image (PNG or JPEG, square works best) for targets that show one.
+    /// Without it, the source's icon is used.
+    pub icon: Option<String>,
     /// Anything else, for filters and templates.
     #[serde(default)]
     pub data: Map<String, Value>,
@@ -21,6 +24,7 @@ pub struct Input {
 
 pub const MAX_TITLE: usize = 1_000;
 pub const MAX_BODY: usize = 32_000;
+pub const MAX_ICON: usize = 2_000;
 
 impl Input {
     pub fn validate(&self) -> Result<(), String> {
@@ -38,6 +42,19 @@ impl Input {
             && !(1..=5).contains(&p)
         {
             return Err("priority must be 1 to 5".into());
+        }
+        if let Some(icon) = self
+            .icon
+            .as_deref()
+            .map(str::trim)
+            .filter(|i| !i.is_empty())
+        {
+            if icon.len() > MAX_ICON {
+                return Err(format!("icon is longer than {MAX_ICON} bytes"));
+            }
+            if !crate::graph::is_http_url(icon) {
+                return Err("icon must be an http(s) URL".into());
+            }
         }
         if self.tags.len() > 50 {
             return Err("at most 50 tags".into());
@@ -59,6 +76,7 @@ pub struct Notification {
     #[sqlx(json)]
     pub tags: Vec<String>,
     pub url: Option<String>,
+    pub icon: Option<String>,
     #[sqlx(json)]
     pub data: Value,
 }
@@ -73,6 +91,7 @@ impl Notification {
             "tags" => Some(json!(self.tags)),
             "source" => Some(self.source_name.clone().into()),
             "url" => self.url.clone().map(Value::String),
+            "icon" => self.icon.clone().map(Value::String),
             other => {
                 let path = other.strip_prefix("data.")?;
                 path.split('.')
@@ -92,11 +111,17 @@ impl Notification {
             "priority": self.priority,
             "tags": self.tags,
             "url": self.url,
+            "icon": self.icon,
             "data": self.data,
             "source": {"id": self.source_id, "name": self.source_name},
             "receivedAt": crate::util::rfc3339(self.received_at),
             "receivedAtMs": self.received_at,
         })
+    }
+
+    /// The title, or the source's name when there is none.
+    pub fn heading(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.source_name)
     }
 
     /// The body, or the title when there is no body.

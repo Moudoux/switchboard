@@ -185,7 +185,7 @@ function Editor() {
           {addMenu && (
             <div className="menu" onMouseLeave={() => setAddMenu(false)}>
               {presets.map((p) => (
-                <button key={p.id} className="menu-item" onClick={() => add(p.type, p.make())}>
+                <button key={p.type} className="menu-item" onClick={() => add(p.type, p.make())}>
                   <strong>{p.label}</strong>
                   <span className="muted small">{p.description}</span>
                 </button>
@@ -269,6 +269,12 @@ function Editor() {
             token={loaded?.tokens[selectedNode.id]}
             onChange={(data) => {
               setNodes((ns) => ns.map((n) => (n.id === selectedNode.id ? { ...n, data: data as Record<string, unknown> } : n)));
+              setDirty(true);
+            }}
+            onReplace={(type, data) => {
+              setNodes((ns) =>
+                ns.map((n) => (n.id === selectedNode.id ? { ...n, type, data: data as Record<string, unknown> } : n)),
+              );
               setDirty(true);
             }}
             onDelete={() => {

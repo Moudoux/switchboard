@@ -37,6 +37,7 @@ A success is `202 Accepted` with `{"id": "<notification id>"}`. The notification
 | `priority` | integer 1–5      | no       | Default 3. See below.                                                |
 | `tags`     | list of strings  | no       | At most 50. Routing filters can match on them.                       |
 | `url`      | string           | no       | A link the notification is about, such as a CI run or a dashboard.   |
+| `icon`     | string           | no       | An http(s) image URL shown with it. Default: the source's icon.     |
 | `data`     | object           | no       | Anything else, as JSON. Routing filters and templates can read it.   |
 
 A title or a body is required. A blank one doesn't count. **Unknown fields are rejected** with a `400`, so check the spelling. Put anything extra in `data`. The whole request must be under 256 KiB.
@@ -51,11 +52,11 @@ A title or a body is required. A blank one doesn't count. **Unknown fields are r
 | 4        | High: something failed or needs attention soon.               |
 | 5        | Urgent: something is down or needs a person now.              |
 
-Use 5 sparingly. Quiet hours usually let priority 5 through at night. Some targets alert harder at 5: the Discord preset pings `@here`, the ntfy preset sends it as ntfy's max priority, and Apprise targets send it as a failure.
+Use 5 sparingly. Quiet hours usually let priority 5 through at night. Some targets alert harder at 5: Discord targets ping `@here` by default, ntfy sends it as its max priority, and Apprise targets send it as a failure.
 
 ### Plain text
 
-For a quick message from a shell, send the body as `text/plain` and the other fields as headers (`Title`, `Priority`, `Tags` comma-separated, `Url`):
+For a quick message from a shell, send the body as `text/plain` and the other fields as headers (`Title`, `Priority`, `Tags` comma-separated, `Url`, `Icon`):
 
 ```sh
 echo "nightly backup failed: disk full" | curl -fsS -X POST "$SWITCHBOARD_URL/api/v1/notify" \
@@ -147,9 +148,10 @@ jq -n --arg title "Deploy finished" --arg body "$summary" --arg url "$run_url" \
 ## Writing good notifications
 
 - **Title:** the outcome in a few words: "Backup failed", "Print finished", "Deploy to prod done". Many targets show only the title on a lock screen.
-- **Body:** the useful detail: numbers, the error message, what to do next. Keep it short. Discord shows at most 4,000 characters.
+- **Body:** the useful detail: numbers, the error message, what to do next. Keep it short. Discord shows at most 4,096 characters.
 - **Same event, same text:** a repeat of the same problem should have the same title and body, so that dedupe recognises it. Put changing details, such as a timestamp or attempt number, in `data`, not in the title.
 - **`url`:** link to where a person can act on it.
+- **`icon`:** usually leave it out; the owner sets an icon per source in the GUI. Send one only when it says something, such as a status picture. It must be a PNG or JPEG reachable from the internet, because Discord and the ntfy app fetch it themselves.
 - **`tags` and `data`:** these are for routing. A tag like `backup` or `ci`, or `data.host`, lets the owner send some notifications somewhere else without you changing anything.
 - **Secrets:** never put them in a notification. Notifications are stored (30 days by default) and shown in the GUI and in every target.
 

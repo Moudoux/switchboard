@@ -34,7 +34,7 @@ export type Op =
   | "eq" | "ne" | "contains" | "not_contains" | "matches"
   | "gt" | "gte" | "lt" | "lte" | "exists" | "not_exists";
 
-export type SourceData = { name: string };
+export type SourceData = { name: string; /** The icon URL for notifications that don't bring their own. */ icon?: string };
 export type FilterData = { name: string; mode: "all" | "any"; conditions: Condition[] };
 export type RetryPolicy = {
   maxAttempts: number;
@@ -68,6 +68,37 @@ export type HttpData = {
   /** Which preset it was made from, for the icon. The server ignores it. */
   preset?: string;
 };
+/** What every target has. */
+type TargetCommon = {
+  name: string;
+  timeoutSecs: number;
+  retry: RetryPolicy;
+  quietHours?: QuietHours;
+};
+export type DiscordData = TargetCommon & {
+  /** The channel webhook; it is a credential. */
+  webhookUrl: string;
+  /** Empty keeps the webhook's own name. */
+  username: string;
+  icon: "avatar" | "thumbnail" | "none";
+  mention: string;
+  /** The lowest priority that mentions; null never does. */
+  mentionPriority: number | null;
+};
+export type NtfyData = TargetCommon & {
+  server: string;
+  topic: string;
+  /** An access token, for reserved topics or servers with access control. */
+  token: string;
+  tags: boolean;
+  markdown: boolean;
+};
+export type MonitorData = TargetCommon & {
+  /** The board's address. */
+  url: string;
+  textSize: number;
+  showSource: boolean;
+};
 export type AppriseData = {
   name: string;
   /** The Apprise API server. */
@@ -85,13 +116,15 @@ export type AppriseData = {
   retry: RetryPolicy;
   quietHours?: QuietHours;
 };
-export type TargetData = HttpData | AppriseData;
+export type TargetData = HttpData | DiscordData | NtfyData | MonitorData | AppriseData;
 
 export type GroupData = { name: string };
 
-export type NodeType = "source" | "filter" | "dedup" | "group" | "http" | "apprise";
-export type NodeData = SourceData | FilterData | DedupData | GroupData | HttpData | AppriseData;
-export const isTarget = (type: string | undefined): type is "http" | "apprise" => type === "http" || type === "apprise";
+export const targetTypes = ["http", "discord", "ntfy", "claude-monitor", "apprise"] as const;
+export type TargetType = (typeof targetTypes)[number];
+export type NodeType = "source" | "filter" | "dedup" | "group" | TargetType;
+export type NodeData = SourceData | FilterData | DedupData | GroupData | TargetData;
+export const isTarget = (type: string | undefined): type is TargetType => targetTypes.includes(type as TargetType);
 /** A target, or a group of them: what a group or a fallback edge may lead to. */
 export const delivers = (type: string | undefined) => isTarget(type) || type === "group";
 export type GraphNode = {
@@ -121,6 +154,7 @@ export type Notification = {
   priority: number;
   tags: string[];
   url: string | null;
+  icon: string | null;
   data: Record<string, unknown>;
   routing: "received" | "routed" | "unrouted" | "duplicate";
   /** Why routing turned out as it did, such as a dedupe node's verdict. */

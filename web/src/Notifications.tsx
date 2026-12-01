@@ -151,6 +151,7 @@ export function Notifications() {
               <li key={n.id} className={selected === n.id ? "active" : ""} onClick={() => setSelected(n.id)}>
                 <div className="n-top">
                   <span className={`prio prio-${n.priority}`} title={`priority ${n.priority}`} />
+                  {n.icon && <img className="n-icon" src={n.icon} alt="" loading="lazy" referrerPolicy="no-referrer" />}
                   <span className="n-title">{n.title ?? n.body}</span>
                   <span className={`pill ${s.kind}`}>{s.label}</span>
                 </div>
@@ -210,6 +211,7 @@ function Detail({ id, tick, onSelect }: { id: string; tick: number; onSelect: (i
     <div className="detail">
       <div className="detail-head">
         <span className={`prio prio-${n.priority}`} />
+        {n.icon && <img className="n-icon large" src={n.icon} alt="" title={n.icon} referrerPolicy="no-referrer" />}
         <h2>{n.title ?? "(no title)"}</h2>
       </div>
       <div className="muted">
