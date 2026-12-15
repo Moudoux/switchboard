@@ -226,12 +226,12 @@ function Editor() {
             nodeTypes={nodeTypes}
             onNodesChange={(changes) => {
               onNodesChange(changes);
-              if (changes.some((c) => c.type !== "select" && c.type !== "dimensions")) setDirty(true);
-              for (const c of changes) if (c.type === "remove" && c.id === selected) setSelected(undefined);
+              if (changes.toArray().some((c) => c.type !== "select" && c.type !== "dimensions")) setDirty(true);
+              if (changes.getByType("remove").some((c) => c.id === selected)) setSelected(undefined);
             }}
             onEdgesChange={(changes) => {
               onEdgesChange(changes);
-              if (changes.some((c) => c.type === "remove")) setDirty(true);
+              if (changes.getByType("remove").length > 0) setDirty(true);
             }}
             onConnect={onConnect}
             isValidConnection={isValidConnection}

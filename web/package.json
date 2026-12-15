@@ -1,7 +1,7 @@
 {
   "name": "switchboard-web",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,17 +10,17 @@
   },
   "dependencies": {
     "@simplewebauthn/browser": "^14.0.0",
-    "@xyflow/react": "12.12.1",
+    "@xyflow/react": "13.0.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.4.2"
   },
-  "packageManager": "pnpm@12.22.0",
+  "packageManager": "pnpm@12.28.0",
   "license": "MIT"
 }

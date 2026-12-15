@@ -159,7 +159,8 @@ main { flex: 1; min-height: 0; }
 .empty-hint h3 { color: var(--text); }
 
 .react-flow { --xy-background-color: var(--bg); --xy-controls-button-background-color: var(--panel); --xy-controls-button-color: var(--text); --xy-controls-button-border-color: var(--border); --xy-minimap-background-color: var(--panel); --xy-edge-stroke-selected: var(--accent); }
-.react-flow__controls button { border-bottom: 1px solid var(--border); }
+/* React Flow's own styles are in a CSS layer, so the global button style above wins over them. */
+.react-flow__controls button { padding: 4px; background: var(--panel); border: none; border-bottom: 1px solid var(--border); }
 
 .node { background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--kind); border-radius: var(--radius); padding: 0.55rem 0.8rem 0.6rem; min-width: 180px; max-width: 240px; position: relative; box-shadow: 0 2px 8px rgba(0,0,0,0.18); }
 .node.selected { border-color: var(--accent); border-left-color: var(--kind); box-shadow: 0 0 0 1px var(--accent); }

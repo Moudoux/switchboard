@@ -4,7 +4,7 @@
 
 # ---- GUI ------------------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web
-RUN npm install --global pnpm@12.22.0
+RUN npm install --global pnpm@12.28.0
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile
@@ -14,7 +14,7 @@ RUN pnpm build
 # ---- Server ---------------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM rust:1.96-bookworm AS server
 ARG TARGETARCH
-# A C cross compiler for the bundled SQLite and ring, and the Rust target to match.
+# A C cross compiler for the bundled SQLite and AWS-LC, and the Rust target to match.
 RUN case "$TARGETARCH" in \
       amd64) echo x86_64-unknown-linux-gnu > /rust-target; echo x86-64-linux-gnu > /gcc-pkg; echo x86_64-linux-gnu-gcc > /gcc ;; \
       arm64) echo aarch64-unknown-linux-gnu > /rust-target; echo aarch64-linux-gnu > /gcc-pkg; echo aarch64-linux-gnu-gcc > /gcc ;; \

@@ -893,7 +893,7 @@ mod tests {
     async fn setup_with(
         adjust: impl FnOnce(&mut OidcConfig),
     ) -> (Arc<Provider>, AppState, Router, std::path::PathBuf) {
-        rustls::crypto::ring::default_provider()
+        rustls::crypto::aws_lc_rs::default_provider()
             .install_default()
             .ok();
         let provider = Provider::start().await;

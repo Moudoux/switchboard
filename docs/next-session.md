@@ -1,4 +1,4 @@
-# Next session (updated 2026-11-25)
+# Next session (updated 2026-12-15)
 
 ## State
 
@@ -54,6 +54,14 @@ Published as the public repo https://github.com/Moudoux/switchboard (MIT licence
 - **Verified:** `just check` (30 tests, including `renders_discord_messages`, `renders_ntfy_messages`, `renders_monitor_documents`, `validates_dedicated_targets`). End to end on a scratch database: the source icon as the default, overridden by a JSON `icon` and by an `Icon` header, a `file://` icon refused with 400, the icon in `/api/notifications`, and `/api/test` rendering each new target's request.
 - **Not verified:** the new forms and cards in a browser, and real Discord and ntfy servers (avatar, thumbnail and icon display).
 
+### Version 0.4.1: dependency updates (2026-12-15)
+
+- **Updated:** all Rust and web dependencies to their newest version at least 7 days old. TLS moved from ring to aws-lc-rs, and React Flow from 12 to 13 (change handlers get a changeset instead of an array; its styles are in a CSS layer, so the app's global element styles win over them).
+- **Held back by the 7-day rule:** `ecdsa` 0.17.1 and `p521` 0.14.1 (RUSTSEC-2026-0675 and -0662 affect P-521 signing; Switchboard only verifies signatures), and `serde` 1.0.230 (1.0.229 is yanked, with no advisory). `cargo update` picks them up once they're old enough.
+- **No fix available:** `rsa` 0.9.10 (RUSTSEC-2023-0071, private-key timing) and the unmaintained `chrono`, both through `openidconnect`.
+- **Verified:** `just check`, the multi-arch image build, an HTTPS request to a public server, and the routing editor in headless Chrome (load, select, connect, refuse a bad connection, move, delete, discard, save).
+- **Known:** group nodes show a stray box behind the card, because React Flow styles its built-in `group` type. This was already so in 0.4.0.
+
 ## Next steps, in order
 
 0. **Check 0.2.0 by hand once loopback works:** add a dedupe node and an Apprise target in the GUI, turn on quiet hours, and look at the inspector, the node cards and the history filter in light and dark mode. Run an Apprise API container (`caronc/apprise`) and use **Send a test notification** with an `ntfy://` URL.
@@ -89,4 +97,5 @@ Published as the public repo https://github.com/Moudoux/switchboard (MIT licence
 - **When the ack is sent:** the ingest endpoint answers after one SQLite insert (WAL, `synchronous=NORMAL`), not before. That takes about a millisecond, and the alternative would lose acknowledged notifications on a crash. The user asked for an immediate ack; this keeps it immediate in practice while staying durable.
 - **Senders:** one endpoint for every sender. The source is identified by its token.
 - **Auth:** passkeys only (webauthn-rs, pure Rust, no OpenSSL), with a single admin user.
-- **Dependencies:** React Flow 12.12.1, because 13.x was younger than pnpm's 7-day `minimumReleaseAge`.
+- **Dependencies:** nothing younger than 7 days, unless it's a security fix that matters here. pnpm enforces this (`minimumReleaseAge`); Cargo doesn't, so check publish dates (`pubtime` in the crates.io index) after `cargo update`.
+- **TLS:** rustls with aws-lc-rs, because rustls deprecated its ring provider in 0.23.48 (no post-quantum key exchange).

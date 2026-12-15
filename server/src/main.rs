@@ -35,7 +35,7 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "switchboard=info,tower_http=warn".into()),
         )
         .init();
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .ok();
     let config = Config::from_env()?;
