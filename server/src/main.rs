@@ -28,6 +28,7 @@ Settings come from the environment; see the README.";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let dumpable = make_undumpable();
     tracing_subscriber::fmt()
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .with_env_filter(
@@ -35,6 +36,10 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "switchboard=info,tower_http=warn".into()),
         )
         .init();
+    if let Err(e) = dumpable {
+        tracing::warn!("could not mark the process non-dumpable: {e}");
+    }
+    // aws-lc-rs for every TLS connection: it offers the post-quantum X25519MLKEM768 first.
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .ok();
@@ -51,6 +56,24 @@ async fn main() -> anyhow::Result<()> {
             std::process::exit(2);
         }
     }
+}
+
+/// No core dumps of a process holding session tokens and the OIDC client secret, and no reading its
+/// memory through /proc or ptrace by other processes of the same user.
+#[cfg(target_os = "linux")]
+fn make_undumpable() -> std::io::Result<()> {
+    // SAFETY: prctl with PR_SET_DUMPABLE takes plain integer arguments and touches no memory.
+    let r = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn make_undumpable() -> std::io::Result<()> {
+    Ok(())
 }
 
 async fn serve(config: Config) -> anyhow::Result<()> {

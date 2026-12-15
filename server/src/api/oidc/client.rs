@@ -23,9 +23,31 @@ use crate::config::OidcConfig;
 /// How long the discovery document and the provider's keys are used before fetching them again.
 const METADATA_TTL: Duration = Duration::from_secs(600);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+/// A token signed with a key that isn't known fetches the provider's keys again, as it may have
+/// rotated them, but no more often than this.
+const KEY_REFRESH_AFTER: Duration = Duration::from_secs(60);
+/// How far the provider's clock may be ahead of this one, for `iat` and `nbf`. `exp` gets none.
+const CLOCK_SKEW_SECS: f64 = 60.0;
+
+/// The signature algorithms an ID token may use, whatever the token or the provider says. `none`
+/// is never one. HMAC is keyed with the client secret only (OpenID Connect Core 10.1).
+const ALLOWED_ALGORITHMS: &[Algorithm] = &[
+    Algorithm::RS256,
+    Algorithm::RS384,
+    Algorithm::RS512,
+    Algorithm::PS256,
+    Algorithm::PS384,
+    Algorithm::PS512,
+    Algorithm::ES256,
+    Algorithm::ES384,
+    Algorithm::EdDSA,
+    Algorithm::HS256,
+    Algorithm::HS384,
+    Algorithm::HS512,
+];
 
 /// The parts of the discovery document that are used.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Discovery {
     issuer: String,
     authorization_endpoint: Url,
@@ -45,6 +67,8 @@ fn default_algorithms() -> Vec<String> {
 struct Provider {
     discovery: Discovery,
     keys: Vec<Jwk>,
+    /// When the keys were fetched.
+    keys_at: Instant,
 }
 
 /// The ID token's claims that are used. `iss`, `aud` and `exp` are checked by `jsonwebtoken` too.
@@ -53,6 +77,9 @@ pub struct Claims {
     pub iss: String,
     pub sub: String,
     aud: Audience,
+    /// Seconds since the epoch; JSON numbers, which may have a fraction.
+    iat: Option<f64>,
+    nbf: Option<f64>,
     nonce: Option<String>,
     at_hash: Option<String>,
     pub preferred_username: Option<String>,
@@ -90,6 +117,7 @@ pub struct Client {
     config: OidcConfig,
     redirect_uri: String,
     provider: tokio::sync::Mutex<Option<(Instant, Arc<Provider>)>>,
+    key_refresh_after: Duration,
 }
 
 impl Client {
@@ -119,6 +147,7 @@ impl Client {
             config,
             redirect_uri,
             provider: tokio::sync::Mutex::new(None),
+            key_refresh_after: KEY_REFRESH_AFTER,
         })
     }
 
@@ -141,22 +170,78 @@ impl Client {
             "discovery: expected the issuer {issuer}, but the document says {}",
             discovery.issuer
         );
+        let keys = self.fetch_keys(&discovery.jwks_uri).await?;
+        let provider = Arc::new(Provider {
+            discovery,
+            keys,
+            keys_at: Instant::now(),
+        });
+        *cached = Some((Instant::now(), provider.clone()));
+        Ok(provider)
+    }
+
+    /// The provider's key set. Keys are read one by one, so that a kind of key that isn't known
+    /// doesn't rule out the others.
+    async fn fetch_keys(&self, jwks_uri: &Url) -> anyhow::Result<Vec<Jwk>> {
         #[derive(Deserialize)]
         struct Jwks {
             keys: Vec<Value>,
         }
-        let jwks: Jwks = self.get_json("keys", discovery.jwks_uri.as_str()).await?;
-        let provider = Arc::new(Provider {
-            discovery,
-            // One by one, so that a kind of key that isn't known doesn't rule out the others.
-            keys: jwks
-                .keys
-                .into_iter()
-                .filter_map(|k| serde_json::from_value(k).ok())
-                .collect(),
+        let jwks: Jwks = self.get_json("keys", jwks_uri.as_str()).await?;
+        Ok(jwks
+            .keys
+            .into_iter()
+            .filter_map(|k| serde_json::from_value(k).ok())
+            .collect())
+    }
+
+    /// The provider with keys to check `id_token` against: the same, unless the token names a key
+    /// that isn't among them and they are old enough to fetch again.
+    async fn keys_for(
+        &self,
+        provider: Arc<Provider>,
+        id_token: &str,
+    ) -> anyhow::Result<Arc<Provider>> {
+        let Ok(header) = decode_header(id_token) else {
+            return Ok(provider);
+        };
+        let known = header.alg.family() == AlgorithmFamily::Hmac
+            || provider.keys.iter().any(|k| {
+                (header.kid.is_none() || header.kid == k.common.key_id) && usable(k, header.alg)
+            });
+        if known || provider.keys_at.elapsed() < self.key_refresh_after {
+            return Ok(provider);
+        }
+        let mut cached = self.provider.lock().await;
+        // Another sign-in may have fetched them meanwhile.
+        if let Some((_, current)) = cached.as_ref()
+            && current.keys_at > provider.keys_at
+        {
+            return Ok(current.clone());
+        }
+        tracing::info!(
+            "single sign-on: an unknown signing key; fetching the provider's keys again"
+        );
+        let fresh = Arc::new(Provider {
+            discovery: provider.discovery.clone(),
+            keys: self.fetch_keys(&provider.discovery.jwks_uri).await?,
+            keys_at: Instant::now(),
         });
-        *cached = Some((Instant::now(), provider.clone()));
-        Ok(provider)
+        let since = cached.as_ref().map_or_else(Instant::now, |(at, _)| *at);
+        *cached = Some((since, fresh.clone()));
+        Ok(fresh)
+    }
+
+    /// Checks an ID token, with the provider's keys fetched again if it was signed with a new one.
+    async fn check_id_token(
+        &self,
+        provider: Arc<Provider>,
+        id_token: &str,
+        access_token: &str,
+        nonce: &str,
+    ) -> anyhow::Result<Claims> {
+        let provider = self.keys_for(provider, id_token).await?;
+        self.verify(&provider, id_token, access_token, nonce)
     }
 
     /// Forgets the discovery document, so that keys the provider rotated are fetched next time.
@@ -248,7 +333,8 @@ impl Client {
         let id_token = tokens
             .id_token
             .ok_or_else(|| anyhow::anyhow!("the provider sent no ID token"))?;
-        self.verify(&provider, &id_token, &tokens.access_token, nonce)
+        self.check_id_token(provider, &id_token, &tokens.access_token, nonce)
+            .await
             .map_err(|e| anyhow::anyhow!("ID token: {e:#}"))
     }
 
@@ -280,8 +366,13 @@ impl Client {
         anyhow::ensure!(header.cty.is_none(), "unexpected content type");
         anyhow::ensure!(header.crit.is_none(), "unsupported critical header");
 
-        // The header is the token's own word, so it only picks among what the provider announced.
+        // The header is the token's own word, so it only picks among what is allowed here and what
+        // the provider announced.
         let alg = header.alg;
+        anyhow::ensure!(
+            ALLOWED_ALGORITHMS.contains(&alg),
+            "the algorithm {alg:?} isn't allowed"
+        );
         anyhow::ensure!(
             provider
                 .discovery
@@ -312,12 +403,23 @@ impl Client {
         let mut validation = Validation::new(alg);
         validation.leeway = 0;
         validation.set_required_spec_claims(&["iss", "sub", "aud", "exp"]);
+        // Checked below, with the clock skew allowed for them.
+        validation.validate_nbf = false;
         validation.set_issuer(&[&self.config.issuer]);
         validation.set_audience(&[&self.config.client_id]);
         let claims = decode::<Claims>(id_token, &key, &validation)?.claims;
 
         anyhow::ensure!(claims.iss == self.config.issuer, "wrong issuer");
         anyhow::ensure!(!claims.sub.is_empty(), "the subject is empty");
+        let now = crate::util::now_ms() as f64 / 1000.0;
+        // Required by OpenID Connect Core 2, and a token from the future is a wrong clock or worse.
+        let iat = claims
+            .iat
+            .ok_or_else(|| anyhow::anyhow!("no issue time (iat)"))?;
+        anyhow::ensure!(iat <= now + CLOCK_SKEW_SECS, "issued in the future (iat)");
+        if let Some(nbf) = claims.nbf {
+            anyhow::ensure!(nbf <= now + CLOCK_SKEW_SECS, "not valid yet (nbf)");
+        }
         // `jsonwebtoken` accepts a token that is also for others; those aren't trusted here.
         let only_us = match &claims.aud {
             Audience::One(aud) => *aud == self.config.client_id,
@@ -525,6 +627,7 @@ pub mod tests {
                 .iter()
                 .map(|k| serde_json::from_value(k.clone()).unwrap())
                 .collect(),
+            keys_at: Instant::now(),
         }
     }
 
@@ -589,6 +692,12 @@ pub mod tests {
         assert!(check(&key.sign("k1", &claims())).is_ok());
         assert!(check(&with("aud", json!([CLIENT_ID]))).is_ok());
         assert!(check(&header(json!({ "typ": "jwt" }))).is_ok());
+        let now = now_ms() / 1000;
+        // A provider's clock a little ahead is fine for `iat` and `nbf`.
+        assert!(check(&with("iat", json!(now + 30))).is_ok());
+        assert!(check(&with("nbf", json!(now + 30))).is_ok());
+        assert!(check(&with("nbf", json!(now - 300))).is_ok());
+        assert!(check(&with("iat", json!(now as f64 - 0.5))).is_ok());
         let cases = [
             ("wrong nonce", with("nonce", json!("n2"))),
             ("no nonce", without("nonce")),
@@ -605,6 +714,10 @@ pub mod tests {
             ("no expiry", without("exp")),
             ("empty subject", with("sub", json!(""))),
             ("no subject", without("sub")),
+            ("no issue time", without("iat")),
+            ("issued in the future", with("iat", json!(now + 3600))),
+            ("iat not a number", with("iat", json!("yesterday"))),
+            ("not valid yet", with("nbf", json!(now + 3600))),
             ("wrong at_hash", with("at_hash", json!("AAAA"))),
             ("unknown key", key.sign("k2", &claims())),
             ("another key", TestKey::ed25519().sign("k1", &claims())),
@@ -665,6 +778,106 @@ pub mod tests {
             .decode(public["x"].as_str().unwrap())
             .unwrap();
         assert!(client.verify(&p, &hs256(&x), "", "n1").is_err());
+    }
+
+    #[test]
+    fn every_allowed_algorithm_has_an_access_token_hash() {
+        for alg in ALLOWED_ALGORITHMS {
+            assert!(access_token_hash(*alg, "access").is_ok(), "{alg:?}");
+        }
+    }
+
+    /// A key set at a test URL, which counts how often it's fetched.
+    struct KeyServer {
+        keys: std::sync::Mutex<Vec<Value>>,
+        fetches: std::sync::atomic::AtomicUsize,
+    }
+
+    async fn key_server(keys: Vec<Value>) -> (Arc<KeyServer>, String) {
+        use axum::extract::State;
+        let server = Arc::new(KeyServer {
+            keys: std::sync::Mutex::new(keys),
+            fetches: Default::default(),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/jwks", listener.local_addr().unwrap());
+        let app = axum::Router::new()
+            .route(
+                "/jwks",
+                axum::routing::get(|State(s): State<Arc<KeyServer>>| async move {
+                    s.fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    axum::Json(json!({ "keys": *s.keys.lock().unwrap() }))
+                }),
+            )
+            .with_state(server.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (server, url)
+    }
+
+    #[tokio::test]
+    async fn fetches_the_keys_again_for_an_unknown_key() {
+        let old = TestKey::ed25519();
+        let new = TestKey::ed25519();
+        let (server, jwks_uri) = key_server(vec![old.jwk("k1"), new.jwk("k2")]).await;
+        let fetches = || server.fetches.load(std::sync::atomic::Ordering::SeqCst);
+        let cached = || {
+            let mut p = provider(&["EdDSA"], &[old.jwk("k1")]);
+            p.discovery.jwks_uri = jwks_uri.parse().unwrap();
+            Arc::new(p)
+        };
+        let rotated = new.sign("k2", &claims());
+
+        // Keys fetched a moment ago aren't fetched again: a token can't make the server hammer the
+        // provider.
+        let slow = client();
+        assert!(
+            slow.check_id_token(cached(), &rotated, "", "n1")
+                .await
+                .is_err()
+        );
+        assert_eq!(fetches(), 0);
+
+        let mut client = client();
+        client.key_refresh_after = Duration::ZERO;
+        // A known key that doesn't match the signature isn't a reason to fetch.
+        let forged = TestKey::ed25519().sign("k1", &claims());
+        assert!(
+            client
+                .check_id_token(cached(), &forged, "", "n1")
+                .await
+                .is_err()
+        );
+        assert_eq!(fetches(), 0);
+        // The provider rotated its key: fetched once, and the sign-in goes through.
+        let got = client
+            .check_id_token(cached(), &rotated, "", "n1")
+            .await
+            .unwrap();
+        assert_eq!(got.sub, "user-1");
+        assert_eq!(fetches(), 1);
+        // The new keys are kept, with the discovery document.
+        let (_, kept) = client.provider.lock().await.clone().unwrap();
+        assert_eq!(kept.keys.len(), 2);
+        // Another sign-in that started with the old keys uses the ones fetched meanwhile.
+        let mut stale = provider(&["EdDSA"], &[old.jwk("k1")]);
+        stale.keys_at = Instant::now() - Duration::from_secs(1);
+        stale.discovery.jwks_uri = jwks_uri.parse().unwrap();
+        assert!(
+            client
+                .check_id_token(Arc::new(stale), &rotated, "", "n1")
+                .await
+                .is_ok()
+        );
+        assert_eq!(fetches(), 1);
+        // A key the provider doesn't have either is still refused.
+        let unknown = TestKey::ed25519().sign("k3", &claims());
+        assert!(
+            client
+                .check_id_token(cached(), &unknown, "", "n1")
+                .await
+                .is_err()
+        );
+        assert_eq!(fetches(), 2);
     }
 
     #[test]

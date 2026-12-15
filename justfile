@@ -12,10 +12,14 @@ web:
 enroll:
     cd server && SWITCHBOARD_ORIGIN=http://localhost:5173 SWITCHBOARD_DB=../data/switchboard.db cargo run -- enroll
 
-# Formatting, lints, tests and the GUI build: what CI runs
+# Formatting, lints, tests, the advisory audit and the GUI build: what CI runs
 check:
-    cd server && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
+    cd server && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo audit -D warnings
     cd web && pnpm install --frozen-lockfile && pnpm build
+
+# Rust dependencies against the RustSec advisories (exceptions, with reasons, in server/.cargo/audit.toml)
+audit:
+    cd server && cargo audit -D warnings
 
 # Build the multi-arch image locally (not pushed)
 image:

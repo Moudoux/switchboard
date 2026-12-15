@@ -35,7 +35,7 @@ Published as the public repo https://github.com/Moudoux/switchboard (MIT licence
 
 ### Single sign-on with OpenID Connect (2026-11-28, not released yet)
 
-- **What:** generic OIDC sign-in (`server/src/api/oidc.rs`, with the client in `oidc/client.rs` since 0.4.2). Code flow with PKCE S256, `state`, `nonce`, confidential client (secret sent with HTTP Basic). Discovery and JWKS are cached for 10 minutes and forgotten after a failed callback, so rotated keys are picked up.
+- **What:** generic OIDC sign-in (`server/src/api/oidc.rs`, with the client in `oidc/client.rs` since 0.4.2). Code flow with PKCE S256, `state`, `nonce`, confidential client (secret sent with HTTP Basic). Discovery and JWKS are cached for 10 minutes and forgotten after a failed callback; a token signed with a key not in the cached JWKS fetches it again at once (at most once a minute).
 - **Identities** are `oidc_identities` (migration `0003_oidc.sql`), keyed by (issuer, `sub`). Only linked ones sign in. Linking: Settings → **Link single sign-on** (`purpose: link`, needs a session), or the `enroll` page (`purpose: enroll`, uses up the token). An unlinked identity is sent to `/?sso=unlinked` with no session.
 - **Flow state** (state, nonce, PKCE verifier, purpose) is in memory under the SHA-256 of a random token in the `switchboard_oidc` cookie (`SameSite=Lax`, `HttpOnly`, path `/api/auth/oidc`, 10 minutes), like passkey ceremonies. The session cookie stays `Strict`; a link from Settings records the starting session's hash and checks it is still live at the callback, because the Strict cookie isn't sent on the redirect back.
 - **Callback:** `GET /api/auth/oidc/callback`, always a 303 into the GUI with `?sso=linked|unlinked|denied|expired|failed|signed-out` on anything but a plain sign-in.
@@ -67,6 +67,16 @@ Published as the public repo https://github.com/Moudoux/switchboard (MIT licence
 - **Left in `Cargo.lock`:** `chrono`, as an optional dependency that isn't compiled, so `cargo audit` still lists it. `rsa` 0.10.0 (fixed) comes with webauthn-rs.
 - **Also:** Rust 1.100.1, Node 26, Debian 13 images, Ubuntu 26.04 runners, and no more stray box behind group nodes.
 - **Verified:** `just check` (34 tests), the multi-arch image, and starting a sign-in against the real Pocket ID (discovery and keys), and an HTTPS delivery to a public server. Run `cargo build` before testing by hand: `cargo test` doesn't rebuild `target/debug/switchboard`. **Not verified:** a complete sign-in with Pocket ID in a browser.
+
+### Unreleased: the shared security baseline (2026-12-15)
+
+The same baseline as CashPulse, Ferrofluid, Tidemark and Driftwatch. Version still 0.4.2; bump it (and `web/package.json`) to release.
+
+- **Audit:** `cargo audit -D warnings` passes, and runs in CI and in `just check` (`just audit` alone). `ecdsa` 0.17.1, `p521` 0.14.1 and `serde` 1.0.230 are in, as security and yank fixes newer than 7 days. One exception in `server/.cargo/audit.toml`: `chrono` (RUSTSEC-2026-0543, unmaintained), which is locked but never built (serde_with's `alloc` feature names `chrono_0_4?/alloc`, and Cargo locks optional dependencies behind weak features). `ring` is in `Cargo.lock` the same way, and isn't built either (`cargo tree -i ring --target all -e all` is empty).
+- **Held back by the 7-day rule (no advisory):** webauthn-rs 0.6.3 (drops `x509-parser`), rustls 0.23.49 (0.23.48 already offers X25519MLKEM768 first), aws-lc-rs 1.20.0, tokio 1.54.2, jiff 1.1.1, rand 0.10.5, tracing 0.1.45, tracing-subscriber 0.3.24, and their transitive updates. `cargo update` picks them up once they're old enough.
+- **Hardening:** `PR_SET_DUMPABLE` 0 at start (no core dumps, no ptrace or `/proc/<pid>/mem` by other processes of the user); default features off on every dependency; release profile with thin LTO, one codegen unit and stripped symbols. webauthn-rs is without `attestation`, which only adds attested passkeys; stored `Passkey`s are unchanged.
+- **OIDC, from CashPulse:** a fixed algorithm allowlist (on top of what the provider announces); `iat` required and `iat`/`nbf` not more than 60 s in the future; and a token signed with a key that isn't in the cached JWKS fetches the keys again during the same sign-in (at most once a minute). New tests: those checks, the key refresh, a replayed and an expired sign-in, token endpoint refusals (unknown code, wrong PKCE verifier), a discovery document for another issuer, and an unreachable provider.
+- **Also:** `rust-version = "1.100"` in `server/Cargo.toml`, and the builder image pinned to `rust:1.100.1-trixie`.
 
 ## Next steps, in order
 

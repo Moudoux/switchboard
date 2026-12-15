@@ -1,7 +1,8 @@
 //! Single sign-on through an OpenID Connect provider: the authorization code flow with PKCE (S256),
 //! `state` and `nonce`, as a confidential client. Endpoints come from the issuer's discovery
-//! document, and `client` checks the ID token: its signature against the provider's JWKS, `iss`,
-//! `aud`, `exp` and `nonce`.
+//! document, and `client` checks the ID token: an allowed algorithm the provider announced, its
+//! signature against the provider's JWKS (fetched again for a key it doesn't know yet), `iss`,
+//! `aud`, `exp`, `iat`, `nbf`, `nonce` and `at_hash`.
 //!
 //! An identity is the issuer and its `sub`, never the email address, and it can only sign in once
 //! it's linked: from Settings while signed in, or through a `switchboard enroll` link.
@@ -529,6 +530,10 @@ mod tests {
         groups: Mutex<Option<Value>>,
         /// An `iss` to send instead of its own, as another provider would.
         issuer: Mutex<Option<String>>,
+        /// An `issuer` for the discovery document instead of its own.
+        discovery_issuer: Mutex<Option<String>>,
+        /// Token requests seen, answered or not.
+        token_requests: std::sync::atomic::AtomicUsize,
     }
 
     impl Provider {
@@ -541,6 +546,8 @@ mod tests {
                 grants: Mutex::new(HashMap::new()),
                 groups: Mutex::new(None),
                 issuer: Mutex::new(None),
+                discovery_issuer: Mutex::new(None),
+                token_requests: Default::default(),
             });
             let app = Router::new()
                 .route("/.well-known/openid-configuration", get(discovery))
@@ -564,8 +571,9 @@ mod tests {
     }
 
     async fn discovery(State(p): State<Arc<Provider>>) -> Json<Value> {
+        let issuer = p.discovery_issuer.lock().unwrap().clone();
         Json(json!({
-            "issuer": p.url,
+            "issuer": issuer.unwrap_or(p.url.clone()),
             "authorization_endpoint": format!("{}/authorize", p.url),
             "token_endpoint": format!("{}/token", p.url),
             "jwks_uri": format!("{}/jwks", p.url),
@@ -585,6 +593,8 @@ mod tests {
         headers: HeaderMap,
         Form(form): Form<HashMap<String, String>>,
     ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+        p.token_requests
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let refuse = |error: &str| (StatusCode::BAD_REQUEST, Json(json!({ "error": error })));
         let basic = format!(
             "Basic {}",
@@ -1234,6 +1244,112 @@ mod tests {
         .await;
         assert_eq!(location, "/?sso=unlinked");
         assert!(!has_session(&cookies));
+        std::fs::remove_file(path).ok();
+    }
+
+    fn token_requests(provider: &Provider) -> usize {
+        provider
+            .token_requests
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_works_once_and_expires() {
+        let (provider, state, app, path) = setup_with(|c| c.auto_register = true).await;
+        let s = start(&app, json!({ "purpose": "signIn" }), None)
+            .await
+            .unwrap();
+        provider.grant("code-1", "user-1", &s.nonce, &s.challenge);
+        let query = format!("code=code-1&state={}", s.state);
+        let (location, cookies) = callback(&app, Some(&s.cookie), &query).await;
+        assert_eq!(location, "/");
+        assert!(has_session(&cookies));
+        // The same callback again, as a replay: the sign-in was used up.
+        provider.grant("code-1", "user-1", &s.nonce, &s.challenge);
+        let (location, cookies) = callback(&app, Some(&s.cookie), &query).await;
+        assert_eq!(location, "/?sso=expired");
+        assert!(!has_session(&cookies));
+        assert_eq!(token_requests(&provider), 1);
+
+        // Ten minutes on, a sign-in is over, and the provider isn't asked.
+        let s = start(&app, json!({ "purpose": "signIn" }), None)
+            .await
+            .unwrap();
+        provider.grant("code-2", "user-1", &s.nonce, &s.challenge);
+        for flow in state
+            .oidc
+            .as_ref()
+            .unwrap()
+            .flows
+            .lock()
+            .unwrap()
+            .values_mut()
+        {
+            flow.expires = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        }
+        let query = format!("code=code-2&state={}", s.state);
+        assert_eq!(
+            callback(&app, Some(&s.cookie), &query).await.0,
+            "/?sso=expired"
+        );
+        assert_eq!(token_requests(&provider), 1);
+        assert_eq!(count(&state, "sessions").await, 1);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
+    async fn token_endpoint_refusals_fail_the_sign_in() {
+        let (provider, state, app, path) = setup_with(|c| c.auto_register = true).await;
+        // A code the provider never issued.
+        let s = start(&app, json!({ "purpose": "signIn" }), None)
+            .await
+            .unwrap();
+        let query = format!("code=unknown&state={}", s.state);
+        assert_eq!(
+            callback(&app, Some(&s.cookie), &query).await.0,
+            "/?sso=failed"
+        );
+        // A code issued for another PKCE challenge: the verifier sent doesn't match it.
+        let s = start(&app, json!({ "purpose": "signIn" }), None)
+            .await
+            .unwrap();
+        let other = URL_SAFE_NO_PAD.encode(Sha256::digest(b"another verifier"));
+        provider.grant("code-1", "user-1", &s.nonce, &other);
+        let query = format!("code=code-1&state={}", s.state);
+        assert_eq!(
+            callback(&app, Some(&s.cookie), &query).await.0,
+            "/?sso=failed"
+        );
+        assert_eq!(token_requests(&provider), 2);
+        assert_eq!(count(&state, "sessions").await, 0);
+        assert_eq!(count(&state, "oidc_identities").await, 0);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
+    async fn a_discovery_document_for_another_issuer_is_refused() {
+        let (provider, _state, app, path) = setup().await;
+        *provider.discovery_issuer.lock().unwrap() = Some("https://other.example.lan".into());
+        assert_eq!(
+            start(&app, json!({ "purpose": "signIn" }), None)
+                .await
+                .err(),
+            Some(502)
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_provider_is_reported() {
+        // Port 9 on loopback: nothing listens there.
+        let (_provider, _state, app, path) =
+            setup_with(|c| c.issuer = "http://127.0.0.1:9".into()).await;
+        assert_eq!(
+            start(&app, json!({ "purpose": "signIn" }), None)
+                .await
+                .err(),
+            Some(502)
+        );
         std::fs::remove_file(path).ok();
     }
 }

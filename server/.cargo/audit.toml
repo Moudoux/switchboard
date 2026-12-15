@@ -1,0 +1,13 @@
+# cargo audit: advisories checked and judged not to affect Switchboard, each with its reason.
+# Take an entry out once `cargo audit` no longer reports it.
+
+[advisories]
+ignore = [
+    # chrono is unmaintained (no fixed release exists). It is in Cargo.lock but never built:
+    # webauthn-rs enables serde_with's `base64` feature, which turns on `alloc`, and `alloc` names
+    # `chrono_0_4?/alloc`. Cargo lists the optional dependencies behind such weak features in the
+    # lockfile without building them (`cargo tree -i chrono --target all -e all` is empty), so no
+    # chrono code is in the binary. Remove once serde_with or webauthn-rs drops it, or once Cargo
+    # stops locking weak optional dependencies.
+    "RUSTSEC-2026-0543",
+]

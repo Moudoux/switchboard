@@ -12,7 +12,7 @@ COPY web/ ./
 RUN pnpm build
 
 # ---- Server ---------------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM rust:1.100-trixie AS server
+FROM --platform=$BUILDPLATFORM rust:1.100.1-trixie AS server
 ARG TARGETARCH
 # A C cross compiler for the bundled SQLite and AWS-LC, and the Rust target to match.
 RUN case "$TARGETARCH" in \

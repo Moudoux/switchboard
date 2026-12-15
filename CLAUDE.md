@@ -2,7 +2,7 @@
 
 A notification server: projects post notifications to one endpoint, and Switchboard stores them in SQLite and delivers them onwards along a routing graph drawn in a React Flow GUI. `README.md` covers the features, API, templates and configuration; read it first. `docs/next-session.md` has the current state and what's next.
 
-- `server/`: Rust (axum, sqlx/SQLite, reqwest with rustls/aws-lc-rs, minijinja, webauthn-rs, jsonwebtoken). One binary, `switchboard`, with `serve`, `enroll` and `health`.
+- `server/`: Rust (axum, sqlx/SQLite, reqwest with rustls/aws-lc-rs, minijinja, webauthn-rs, jsonwebtoken). No ring, no OpenSSL; default features are off on every dependency. One binary, `switchboard`, with `serve`, `enroll` and `health`.
 - `web/`: React + TypeScript + Vite + `@xyflow/react`, built into `web/dist` and served by the server.
 - `Dockerfile`: multi-arch (amd64, arm64). Rust cross-compiles on the build platform; don't add `RUN` steps to the runtime stage, which would need QEMU.
 - `.github/workflows/ci.yml`: tests, then builds and pushes `ghcr.io/<owner>/<repo>`. A push to `main` whose version has no `v` tag yet is released by CI (version image tags, git tag, GitHub Release), so releasing is just bumping `version` in `server/Cargo.toml` and `web/package.json` together (CI fails if they differ). Don't tag by hand. Actions are pinned to commit SHAs with the version in a comment; keep it that way, and run `actionlint` after changes.
@@ -17,7 +17,7 @@ A notification server: projects post notifications to one endpoint, and Switchbo
 
 ## Checks
 
-`just check` runs what CI runs: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, and the GUI build. `just image` builds the multi-arch image locally on the `rootless` buildx builder.
+`just check` runs what CI runs: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, `cargo audit -D warnings`, and the GUI build. The audit has to pass: fix advisories by updating, and add an exception to `server/.cargo/audit.toml` (with what it is, why it doesn't apply, and when to remove it) only when no fixed release exists and it can't be removed otherwise. `just image` builds the multi-arch image locally on the `rootless` buildx builder.
 
 pnpm here refuses packages published less than 7 days ago (`minimumReleaseAge`). Respect it: pick the newest version old enough rather than excluding packages.
 
