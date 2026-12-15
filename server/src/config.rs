@@ -24,8 +24,7 @@ pub struct OidcConfig {
     /// The issuer, such as `https://auth.example.lan`. Endpoints come from its discovery document.
     pub issuer: String,
     pub client_id: String,
-    /// Redacted in `Debug`, so a logged config can't show it.
-    pub client_secret: openidconnect::ClientSecret,
+    pub client_secret: ClientSecret,
     /// Scopes to ask for besides `openid`, which is always sent.
     pub scopes: Vec<String>,
     /// A PEM file of CA certificates trusted, besides the system's, for talking to the issuer.
@@ -37,6 +36,26 @@ pub struct OidcConfig {
     pub auto_register: bool,
     /// When set, signing in and linking need one of these in the ID token's `groups` claim.
     pub allowed_groups: Option<Vec<String>>,
+}
+
+/// The OpenID Connect client secret. Redacted in `Debug`, so a logged config can't show it.
+#[derive(Clone)]
+pub struct ClientSecret(String);
+
+impl ClientSecret {
+    pub fn new(secret: String) -> Self {
+        Self(secret)
+    }
+
+    pub fn secret(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ClientSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClientSecret([redacted])")
+    }
 }
 
 impl Config {
@@ -103,7 +122,7 @@ impl Config {
                 Some(OidcConfig {
                     issuer,
                     client_id: required("SWITCHBOARD_OIDC_CLIENT_ID")?,
-                    client_secret: openidconnect::ClientSecret::new(secret),
+                    client_secret: ClientSecret::new(secret),
                     scopes,
                     ca_file: get("SWITCHBOARD_OIDC_CA_FILE").map(PathBuf::from),
                     button_label: var("SWITCHBOARD_OIDC_BUTTON_LABEL", "Sign in with SSO"),

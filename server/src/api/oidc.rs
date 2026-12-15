@@ -1,7 +1,7 @@
 //! Single sign-on through an OpenID Connect provider: the authorization code flow with PKCE (S256),
 //! `state` and `nonce`, as a confidential client. Endpoints come from the issuer's discovery
-//! document, and the ID token is checked by the `openidconnect` crate: its signature against the
-//! provider's JWKS, `iss`, `aud`, `exp` and `nonce`.
+//! document, and `client` checks the ID token: its signature against the provider's JWKS, `iss`,
+//! `aud`, `exp` and `nonce`.
 //!
 //! An identity is the issuer and its `sub`, never the email address, and it can only sign in once
 //! it's linked: from Settings while signed in, or through a `switchboard enroll` link.
@@ -13,9 +13,7 @@
 //! not sent there, which is why a link made from Settings remembers the session it started from.
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Query, State};
@@ -24,20 +22,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
-use openidconnect::core::{
-    CoreAuthDisplay, CoreAuthPrompt, CoreErrorResponseType, CoreGenderClaim, CoreJsonWebKey,
-    CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreProviderMetadata,
-    CoreResponseType, CoreRevocableToken, CoreRevocationErrorResponse,
-    CoreTokenIntrospectionResponse, CoreTokenType,
-};
-use openidconnect::{
-    AccessTokenHash, AdditionalClaims, AsyncHttpClient, AuthenticationFlow, AuthorizationCode,
-    ClientId, CsrfToken, EmptyExtraTokenFields, EndpointMaybeSet, EndpointNotSet, EndpointSet,
-    HttpRequest, HttpResponse, IdTokenFields, IssuerUrl, Nonce, OAuth2TokenResponse,
-    PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, StandardErrorResponse,
-    StandardTokenResponse,
-};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{ApiError, ApiResult, auth};
@@ -45,79 +30,18 @@ use crate::config::OidcConfig;
 use crate::state::AppState;
 use crate::util::{now_ms, random_token, sha256_hex};
 
+mod client;
+
 const FLOW_COOKIE: &str = "switchboard_oidc";
 const FLOW_COOKIE_PATH: &str = "/api/auth/oidc";
 pub const CALLBACK_PATH: &str = "/api/auth/oidc/callback";
 const FLOW_TIMEOUT: Duration = Duration::from_secs(600);
 /// Sign-ins in progress at once; starting one needs no session, so this bounds the memory used.
 const MAX_FLOWS: usize = 1000;
-/// How long the discovery document and the provider's keys are used before fetching them again.
-const METADATA_TTL: Duration = Duration::from_secs(600);
-const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-
-/// The ID token's claims besides the standard ones: only `groups`, which isn't standard but is
-/// what Pocket ID, Authelia, Authentik, Keycloak and others send. Kept as raw JSON, so that a
-/// provider sending something other than a list of names doesn't break signing in.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct ExtraClaims {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    groups: Option<Value>,
-}
-impl AdditionalClaims for ExtraClaims {}
-
-impl ExtraClaims {
-    /// The group names: a list of strings, or a single string.
-    fn groups(&self) -> Vec<String> {
-        match &self.groups {
-            Some(Value::Array(list)) => list
-                .iter()
-                .filter_map(|g| g.as_str().map(str::to_string))
-                .collect(),
-            Some(Value::String(g)) => vec![g.clone()],
-            _ => Vec::new(),
-        }
-    }
-}
-
-type TokenResponse = StandardTokenResponse<
-    IdTokenFields<
-        ExtraClaims,
-        EmptyExtraTokenFields,
-        CoreGenderClaim,
-        CoreJweContentEncryptionAlgorithm,
-        CoreJwsSigningAlgorithm,
-    >,
-    CoreTokenType,
->;
-
-/// `CoreClient`, with `groups` read from the ID token.
-type Client = openidconnect::Client<
-    ExtraClaims,
-    CoreAuthDisplay,
-    CoreGenderClaim,
-    CoreJweContentEncryptionAlgorithm,
-    CoreJsonWebKey,
-    CoreAuthPrompt,
-    StandardErrorResponse<CoreErrorResponseType>,
-    TokenResponse,
-    CoreTokenIntrospectionResponse,
-    CoreRevocableToken,
-    CoreRevocationErrorResponse,
-    EndpointSet,
-    EndpointNotSet,
-    EndpointNotSet,
-    EndpointNotSet,
-    EndpointMaybeSet,
-    EndpointMaybeSet,
->;
-
-/// The configured provider, its cached discovery document, and the sign-ins in progress.
+/// The configured provider and the sign-ins in progress.
 pub struct Oidc {
     config: OidcConfig,
-    issuer: IssuerUrl,
-    redirect: RedirectUrl,
-    http: Http,
-    metadata: tokio::sync::Mutex<Option<(Instant, Arc<CoreProviderMetadata>)>>,
+    client: client::Client,
     flows: Mutex<HashMap<String, Flow>>,
 }
 
@@ -137,7 +61,7 @@ enum Purpose {
 
 struct Flow {
     state: String,
-    nonce: Nonce,
+    nonce: String,
     pkce_verifier: String,
     purpose: Purpose,
     expires: Instant,
@@ -184,39 +108,16 @@ impl Failure {
 
 impl Oidc {
     pub fn new(config: OidcConfig, origin: &str) -> anyhow::Result<Self> {
-        let issuer = IssuerUrl::new(config.issuer.clone())
-            .map_err(|e| anyhow::anyhow!("SWITCHBOARD_OIDC_ISSUER {}: {e}", config.issuer))?;
-        let redirect = RedirectUrl::new(format!("{origin}{CALLBACK_PATH}"))?;
-        // Its own client, apart from the one deliveries use: it trusts the extra CA, and it never
-        // follows redirects, as the openidconnect crate asks, so a token can't be sent elsewhere.
-        let mut builder = reqwest::Client::builder()
-            .user_agent(concat!("switchboard/", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(15));
-        if let Some(path) = &config.ca_file {
-            let pem = std::fs::read(path)
-                .map_err(|e| anyhow::anyhow!("SWITCHBOARD_OIDC_CA_FILE {}: {e}", path.display()))?;
-            let certs = reqwest::Certificate::from_pem_bundle(&pem)
-                .map_err(|e| anyhow::anyhow!("SWITCHBOARD_OIDC_CA_FILE {}: {e}", path.display()))?;
-            anyhow::ensure!(
-                !certs.is_empty(),
-                "SWITCHBOARD_OIDC_CA_FILE {} has no certificates",
-                path.display()
-            );
-            builder = builder.tls_certs_merge(certs);
-        }
+        let client = client::Client::new(config.clone(), format!("{origin}{CALLBACK_PATH}"))?;
         Ok(Self {
             config,
-            issuer,
-            redirect,
-            http: Http(builder.build()?),
-            metadata: tokio::sync::Mutex::new(None),
+            client,
             flows: Mutex::new(HashMap::new()),
         })
     }
 
     pub fn issuer(&self) -> &str {
-        self.issuer.as_str()
+        &self.config.issuer
     }
 
     pub fn button_label(&self) -> &str {
@@ -233,39 +134,6 @@ impl Oidc {
             None => true,
             Some(allowed) => identity.groups.iter().any(|g| allowed.contains(g)),
         }
-    }
-
-    /// The discovery document with the provider's keys, fetched again once it's old.
-    async fn metadata(&self) -> anyhow::Result<Arc<CoreProviderMetadata>> {
-        let mut cached = self.metadata.lock().await;
-        if let Some((at, metadata)) = cached.as_ref()
-            && at.elapsed() < METADATA_TTL
-        {
-            return Ok(metadata.clone());
-        }
-        let metadata = Arc::new(
-            CoreProviderMetadata::discover_async(self.issuer.clone(), &self.http)
-                .await
-                .map_err(|e| {
-                    anyhow::anyhow!("discovery at {}: {}", self.issuer.as_str(), chain(&e))
-                })?,
-        );
-        *cached = Some((Instant::now(), metadata.clone()));
-        Ok(metadata)
-    }
-
-    /// Forgets the discovery document, so that keys the provider rotated are fetched next time.
-    async fn forget_metadata(&self) {
-        *self.metadata.lock().await = None;
-    }
-
-    fn client(&self, metadata: &CoreProviderMetadata) -> Client {
-        Client::from_provider_metadata(
-            metadata.clone(),
-            ClientId::new(self.config.client_id.clone()),
-            Some(self.config.client_secret.clone()),
-        )
-        .set_redirect_uri(self.redirect.clone())
     }
 
     fn put_flow(&self, key: String, flow: Flow) -> ApiResult<()> {
@@ -291,71 +159,6 @@ impl Oidc {
             .filter(|f| f.expires > Instant::now())
     }
 }
-
-/// The error and its causes on one line.
-fn chain(e: &dyn std::error::Error) -> String {
-    let mut text = e.to_string();
-    let mut source = e.source();
-    while let Some(s) = source {
-        text.push_str(": ");
-        text.push_str(&s.to_string());
-        source = s.source();
-    }
-    text
-}
-
-/// reqwest 0.13 as the openidconnect crate's HTTP client, with a cap on the response size.
-struct Http(reqwest::Client);
-
-impl<'c> AsyncHttpClient<'c> for Http {
-    type Error = HttpError;
-    type Future = Pin<Box<dyn Future<Output = Result<HttpResponse, HttpError>> + Send + 'c>>;
-
-    fn call(&'c self, request: HttpRequest) -> Self::Future {
-        Box::pin(async move {
-            let mut response = self.0.execute(request.try_into()?).await?;
-            let mut builder = axum::http::Response::builder().status(response.status());
-            for (name, value) in response.headers() {
-                builder = builder.header(name, value);
-            }
-            let mut body = Vec::new();
-            while let Some(chunk) = response.chunk().await? {
-                if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                    return Err(HttpError::TooLarge);
-                }
-                body.extend_from_slice(&chunk);
-            }
-            builder
-                .body(body)
-                .map_err(|e| HttpError::Response(e.to_string()))
-        })
-    }
-}
-
-#[derive(Debug)]
-enum HttpError {
-    Reqwest(reqwest::Error),
-    TooLarge,
-    Response(String),
-}
-
-impl From<reqwest::Error> for HttpError {
-    fn from(e: reqwest::Error) -> Self {
-        HttpError::Reqwest(e)
-    }
-}
-
-impl std::fmt::Display for HttpError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            HttpError::Reqwest(e) => write!(f, "{}", chain(e)),
-            HttpError::TooLarge => write!(f, "the answer is over {MAX_RESPONSE_BYTES} bytes"),
-            HttpError::Response(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl std::error::Error for HttpError {}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -421,31 +224,25 @@ async fn start(
             }
         }
     };
-    let metadata = oidc.metadata().await.map_err(|e| {
-        tracing::warn!("single sign-on provider: {e:#}");
-        ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "the single sign-on provider can't be reached; see the server log",
-        )
-    })?;
-    let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-    let (url, csrf, nonce) = oidc
-        .client(&metadata)
-        .authorize_url(
-            AuthenticationFlow::<CoreResponseType>::AuthorizationCode,
-            CsrfToken::new_random,
-            Nonce::new_random,
-        )
-        .add_scopes(oidc.config.scopes.iter().cloned().map(Scope::new))
-        .set_pkce_challenge(challenge)
-        .url();
+    let (csrf, nonce, pkce_verifier) = (random_token(""), random_token(""), random_token(""));
+    let url = oidc
+        .client
+        .authorize_url(&csrf, &nonce, &pkce_verifier)
+        .await
+        .map_err(|e| {
+            tracing::warn!("single sign-on provider: {e:#}");
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "the single sign-on provider can't be reached; see the server log",
+            )
+        })?;
     let token = random_token("");
     oidc.put_flow(
         sha256_hex(&token),
         Flow {
-            state: csrf.secret().clone(),
+            state: csrf,
             nonce,
-            pkce_verifier: verifier.secret().clone(),
+            pkce_verifier,
             purpose,
             expires: Instant::now() + FLOW_TIMEOUT,
         },
@@ -457,7 +254,7 @@ async fn start(
         .same_site(SameSite::Lax)
         .secure(state.config.cookie_secure)
         .max_age(time::Duration::seconds(FLOW_TIMEOUT.as_secs() as i64));
-    Ok((jar.add(cookie), Json(json!({ "url": url.to_string() }))))
+    Ok((jar.add(cookie), Json(json!({ "url": url }))))
 }
 
 #[derive(Deserialize)]
@@ -519,11 +316,11 @@ async fn finish(state: &AppState, flow: Option<Flow>, query: Callback) -> Result
         tracing::warn!("single sign-on callback with the wrong state");
         return Err(Failure::Failed);
     }
-    let identity = match verify(oidc, &flow, code).await {
+    let identity = match verify(oidc, &flow, &code).await {
         Ok(identity) => identity,
         Err(e) => {
             tracing::warn!("single sign-on: {e:#}");
-            oidc.forget_metadata().await;
+            oidc.client.forget_provider().await;
             return Err(Failure::Failed);
         }
     };
@@ -624,52 +421,23 @@ async fn link<'e>(db: impl sqlx::SqliteExecutor<'e>, identity: &Identity) -> sql
     .map(|_| ())
 }
 
-/// Swaps the code for tokens, with the PKCE verifier, and checks the ID token.
-async fn verify(oidc: &Oidc, flow: &Flow, code: String) -> anyhow::Result<Identity> {
-    let metadata = oidc.metadata().await?;
-    let client = oidc.client(&metadata);
-    let tokens = client
-        .exchange_code(AuthorizationCode::new(code))?
-        .set_pkce_verifier(PkceCodeVerifier::new(flow.pkce_verifier.clone()))
-        .request_async(&oidc.http)
-        .await
-        .map_err(|e| anyhow::anyhow!("token request: {}", chain(&e)))?;
-    let id_token = tokens
-        .extra_fields()
-        .id_token()
-        .ok_or_else(|| anyhow::anyhow!("the provider sent no ID token"))?;
-    let verifier = client.id_token_verifier();
-    let claims = id_token
-        .claims(&verifier, &flow.nonce)
-        .map_err(|e| anyhow::anyhow!("ID token: {}", chain(&e)))?;
-    if let Some(expected) = claims.access_token_hash() {
-        let actual = AccessTokenHash::from_token(
-            tokens.access_token(),
-            id_token.signing_alg()?,
-            id_token.signing_key(&verifier)?,
-        )?;
-        anyhow::ensure!(
-            actual == *expected,
-            "ID token: the access token hash is wrong"
-        );
-    }
-    let subject = claims.subject().as_str().to_string();
+/// Finishes the sign-in with the provider, and takes the identity from the checked ID token.
+async fn verify(oidc: &Oidc, flow: &Flow, code: &str) -> anyhow::Result<Identity> {
+    let claims = oidc
+        .client
+        .exchange(code, &flow.pkce_verifier, &flow.nonce)
+        .await?;
+    let groups = claims.groups();
     let label = claims
-        .preferred_username()
-        .map(|u| u.as_str().to_string())
-        .or_else(|| claims.email().map(|e| e.as_str().to_string()))
-        .or_else(|| {
-            claims
-                .name()
-                .and_then(|n| n.get(None))
-                .map(|n| n.as_str().to_string())
-        })
-        .unwrap_or_else(|| subject.clone());
+        .preferred_username
+        .or(claims.email)
+        .or(claims.name)
+        .unwrap_or_else(|| claims.sub.clone());
     Ok(Identity {
-        issuer: claims.issuer().as_str().to_string(),
-        subject,
+        issuer: claims.iss,
+        subject: claims.sub,
         label,
-        groups: claims.additional_claims().groups(),
+        groups,
     })
 }
 
@@ -734,19 +502,12 @@ mod tests {
     use axum::{Json, Router};
     use base64::Engine;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-    use openidconnect::core::{
-        CoreEdDsaPrivateSigningKey, CoreGenderClaim, CoreJweContentEncryptionAlgorithm,
-        CoreJwsSigningAlgorithm,
-    };
-    use openidconnect::{
-        AccessToken, Audience, EndUserUsername, IdToken, IdTokenClaims, IssuerUrl, JsonWebKeySet,
-        Nonce, PrivateSigningKey, StandardClaims, SubjectIdentifier,
-    };
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
     use tower::ServiceExt;
 
-    use crate::config::{Config, OidcConfig};
+    use super::client::tests::{TestKey, at_hash};
+    use crate::config::{ClientSecret, Config, OidcConfig};
     use crate::state::AppState;
     use crate::util::{now_ms, sha256_hex};
 
@@ -762,7 +523,7 @@ mod tests {
 
     struct Provider {
         url: String,
-        key: CoreEdDsaPrivateSigningKey,
+        key: TestKey,
         grants: Mutex<HashMap<String, Grant>>,
         /// The `groups` claim to send, if any.
         groups: Mutex<Option<Value>>,
@@ -774,18 +535,9 @@ mod tests {
         async fn start() -> Arc<Provider> {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
-            // A PKCS#8 Ed25519 key is this fixed prefix and the 32-byte seed.
-            let mut der = hex::decode("302e020100300506032b657004220420").unwrap();
-            let mut seed = [0u8; 32];
-            rand::fill(&mut seed);
-            der.extend_from_slice(&seed);
-            let pem = format!(
-                "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-                STANDARD.encode(der)
-            );
             let provider = Arc::new(Provider {
                 url,
-                key: CoreEdDsaPrivateSigningKey::from_ed25519_pem(&pem, None).unwrap(),
+                key: TestKey::ed25519(),
                 grants: Mutex::new(HashMap::new()),
                 groups: Mutex::new(None),
                 issuer: Mutex::new(None),
@@ -824,7 +576,8 @@ mod tests {
     }
 
     async fn jwks(State(p): State<Arc<Provider>>) -> Json<Value> {
-        Json(serde_json::to_value(JsonWebKeySet::new(vec![p.key.as_verification_key()])).unwrap())
+        // With a kind of key that isn't known, which shouldn't get in the way.
+        Json(json!({ "keys": [{ "kty": "new", "kid": "k0" }, p.key.jwk("k1")] }))
     }
 
     async fn token(
@@ -856,33 +609,27 @@ mod tests {
         if URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) != grant.challenge {
             return Err(refuse("invalid_grant"));
         }
-        let now = chrono::Utc::now();
+        let now = now_ms() / 1000;
         let issuer = p.issuer.lock().unwrap().clone().unwrap_or(p.url.clone());
-        let groups = p.groups.lock().unwrap().clone();
-        let claims = IdTokenClaims::<super::ExtraClaims, CoreGenderClaim>::new(
-            IssuerUrl::new(issuer).unwrap(),
-            vec![Audience::new(CLIENT_ID.into())],
-            now + chrono::Duration::minutes(5),
-            now,
-            StandardClaims::new(SubjectIdentifier::new(grant.sub))
-                .set_preferred_username(Some(EndUserUsername::new("alex".into()))),
-            super::ExtraClaims { groups },
-        )
-        .set_nonce(Some(Nonce::new(grant.nonce)));
-        let access = AccessToken::new("access-token".into());
-        let id_token = IdToken::<_, _, CoreJweContentEncryptionAlgorithm, _>::new(
-            claims,
-            &p.key,
-            CoreJwsSigningAlgorithm::EdDsa,
-            Some(&access),
-            None,
-        )
-        .unwrap();
+        let access = "access-token";
+        let mut claims = json!({
+            "iss": issuer,
+            "sub": grant.sub,
+            "aud": CLIENT_ID,
+            "iat": now,
+            "exp": now + 300,
+            "nonce": grant.nonce,
+            "preferred_username": "alex",
+            "at_hash": at_hash(&p.key, access),
+        });
+        if let Some(groups) = p.groups.lock().unwrap().clone() {
+            claims["groups"] = groups;
+        }
         Ok(Json(json!({
-            "access_token": access.secret(),
+            "access_token": access,
             "token_type": "bearer",
             "expires_in": 300,
-            "id_token": id_token.to_string(),
+            "id_token": p.key.sign("k1", &claims),
         })))
     }
 
@@ -903,7 +650,7 @@ mod tests {
         let mut oidc = OidcConfig {
             issuer: provider.url.clone(),
             client_id: CLIENT_ID.into(),
-            client_secret: openidconnect::ClientSecret::new(CLIENT_SECRET.into()),
+            client_secret: ClientSecret::new(CLIENT_SECRET.into()),
             scopes: vec!["email".into()],
             ca_file: None,
             button_label: "Sign in with Test".into(),

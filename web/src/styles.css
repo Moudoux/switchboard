@@ -175,6 +175,8 @@ main { flex: 1; min-height: 0; }
 .node-icon { width: 18px; height: 18px; border-radius: 4px; object-fit: cover; vertical-align: -3px; margin-right: 0.35rem; }
 .node-dedup { --kind: var(--node-dedup); padding-right: 4.2rem; max-width: 18rem; }
 .node-group { --kind: var(--node-group); }
+/* React Flow has a "group" node type of its own, and styles the wrapper as a box. */
+.react-flow__node-group { width: auto; padding: 0; border: none; background: none; box-shadow: none; font-size: inherit; text-align: inherit; color: inherit; }
 .node-meta.quiet { color: var(--held); }
 .node-kind { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--kind); font-weight: 600; display: flex; align-items: center; gap: 0.3rem; }
 .node-title { font-weight: 600; margin: 0.1rem 0 0.2rem; word-break: break-word; }

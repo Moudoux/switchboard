@@ -3,7 +3,7 @@
 # architecture: Rust cross-compiles, so no stage is emulated with QEMU.
 
 # ---- GUI ------------------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web
+FROM --platform=$BUILDPLATFORM node:26-trixie-slim AS web
 RUN npm install --global pnpm@12.28.0
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml ./
@@ -12,7 +12,7 @@ COPY web/ ./
 RUN pnpm build
 
 # ---- Server ---------------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM rust:1.96-bookworm AS server
+FROM --platform=$BUILDPLATFORM rust:1.100-trixie AS server
 ARG TARGETARCH
 # A C cross compiler for the bundled SQLite and AWS-LC, and the Rust target to match.
 RUN case "$TARGETARCH" in \
@@ -39,7 +39,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
  && mkdir /data
 
 # ---- Runtime --------------------------------------------------------------------------------------
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=server /switchboard /usr/local/bin/switchboard
 COPY --from=web /src/web/dist /app/web
 # The database lives in /data; mount a volume there.

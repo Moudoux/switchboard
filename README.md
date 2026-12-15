@@ -168,7 +168,7 @@ A failed attempt is retried when it was a network error, a timeout, or HTTP 408,
 
 ## Development
 
-Needs Rust (see `server/rust-toolchain.toml`), Node 24 and pnpm. With [just](https://github.com/casey/just):
+Needs Rust (see `server/rust-toolchain.toml`), Node 26 and pnpm. With [just](https://github.com/casey/just):
 
 ```sh
 just server   # the API on :8080, with SWITCHBOARD_ORIGIN=http://localhost:5173

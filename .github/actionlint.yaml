@@ -1,0 +1,4 @@
+# GitHub has these runners, but actionlint does not know the label yet.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04

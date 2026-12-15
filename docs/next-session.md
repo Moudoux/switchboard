@@ -35,7 +35,7 @@ Published as the public repo https://github.com/Moudoux/switchboard (MIT licence
 
 ### Single sign-on with OpenID Connect (2026-11-28, not released yet)
 
-- **What:** generic OIDC sign-in (`server/src/api/oidc.rs`, crate `openidconnect` 4.1 without default features, driven by our reqwest 0.13 client through `AsyncHttpClient`). Code flow with PKCE S256, `state`, `nonce`, confidential client (secret sent with HTTP Basic). Discovery and JWKS are cached for 10 minutes and forgotten after a failed callback, so rotated keys are picked up.
+- **What:** generic OIDC sign-in (`server/src/api/oidc.rs`, with the client in `oidc/client.rs` since 0.4.2). Code flow with PKCE S256, `state`, `nonce`, confidential client (secret sent with HTTP Basic). Discovery and JWKS are cached for 10 minutes and forgotten after a failed callback, so rotated keys are picked up.
 - **Identities** are `oidc_identities` (migration `0003_oidc.sql`), keyed by (issuer, `sub`). Only linked ones sign in. Linking: Settings → **Link single sign-on** (`purpose: link`, needs a session), or the `enroll` page (`purpose: enroll`, uses up the token). An unlinked identity is sent to `/?sso=unlinked` with no session.
 - **Flow state** (state, nonce, PKCE verifier, purpose) is in memory under the SHA-256 of a random token in the `switchboard_oidc` cookie (`SameSite=Lax`, `HttpOnly`, path `/api/auth/oidc`, 10 minutes), like passkey ceremonies. The session cookie stays `Strict`; a link from Settings records the starting session's hash and checks it is still live at the callback, because the Strict cookie isn't sent on the redirect back.
 - **Callback:** `GET /api/auth/oidc/callback`, always a 303 into the GUI with `?sso=linked|unlinked|denied|expired|failed|signed-out` on anything but a plain sign-in.
@@ -58,9 +58,15 @@ Published as the public repo https://github.com/Moudoux/switchboard (MIT licence
 
 - **Updated:** all Rust and web dependencies to their newest version at least 7 days old. TLS moved from ring to aws-lc-rs, and React Flow from 12 to 13 (change handlers get a changeset instead of an array; its styles are in a CSS layer, so the app's global element styles win over them).
 - **Held back by the 7-day rule:** `ecdsa` 0.17.1 and `p521` 0.14.1 (RUSTSEC-2026-0675 and -0662 affect P-521 signing; Switchboard only verifies signatures), and `serde` 1.0.230 (1.0.229 is yanked, with no advisory). `cargo update` picks them up once they're old enough.
-- **No fix available:** `rsa` 0.9.10 (RUSTSEC-2023-0071, private-key timing) and the unmaintained `chrono`, both through `openidconnect`.
-- **Verified:** `just check`, the multi-arch image build, an HTTPS request to a public server, and the routing editor in headless Chrome (load, select, connect, refuse a bad connection, move, delete, discard, save).
-- **Known:** group nodes show a stray box behind the card, because React Flow styles its built-in `group` type. This was already so in 0.4.0.
+- **Verified:** `just check`, the multi-arch image build, and the routing editor in headless Chrome (load, select, connect, refuse a bad connection, move, delete, discard, save).
+
+### Version 0.4.2: own OpenID Connect client (2026-12-15)
+
+- **Why:** `openidconnect` 4.1.0 needs `rsa` 0.9 (RUSTSEC-2023-0071) and the unmaintained `chrono`. Upstream has moved to `rsa` 0.10 in git but hasn't released it, and replacing `chrono` is still an open pull request.
+- **What:** `server/src/api/oidc/client.rs`, on reqwest and `jsonwebtoken` 12 with aws-lc-rs, after the clients in CashPulse and Ferrofluid. It keeps what `openidconnect` checked: only algorithms the provider announces, HS* only with the client secret, exactly one matching key, `iss`, `aud` (no other audiences), `exp`, `nonce`, `at_hash`, and no `cty` or `crit` headers. The client ID and secret are form-encoded in HTTP Basic. The routes, the database and the settings are unchanged.
+- **Left in `Cargo.lock`:** `chrono`, as an optional dependency that isn't compiled, so `cargo audit` still lists it. `rsa` 0.10.0 (fixed) comes with webauthn-rs.
+- **Also:** Rust 1.100.1, Node 26, Debian 13 images, Ubuntu 26.04 runners, and no more stray box behind group nodes.
+- **Verified:** `just check` (34 tests), the multi-arch image, and starting a sign-in against the real Pocket ID (discovery and keys), and an HTTPS delivery to a public server. Run `cargo build` before testing by hand: `cargo test` doesn't rebuild `target/debug/switchboard`. **Not verified:** a complete sign-in with Pocket ID in a browser.
 
 ## Next steps, in order
 
