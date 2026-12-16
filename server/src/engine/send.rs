@@ -4,11 +4,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::graph::{
-    AppriseFormat, AppriseTarget, DiscordIcon, DiscordTarget, Header, HttpTarget, MonitorTarget,
-    NtfyTarget, Target, is_http_url,
+    AgentMailRegion, AgentMailTarget, AppriseFormat, AppriseTarget, DiscordIcon, DiscordTarget,
+    Header, HttpTarget, MonitorTarget, NtfyTarget, Target, is_http_url,
 };
 use crate::notification::Notification;
 use crate::template;
+use crate::util::sha256_hex;
 
 /// What one attempt sent and got back.
 #[derive(Debug, Serialize)]
@@ -231,6 +232,158 @@ pub fn render_ntfy(target: &NtfyTarget, n: &Notification) -> RenderedRequest {
     }
 }
 
+/// What an email calls each priority, and its colour: dark enough for white text on it.
+const EMAIL_PRIORITIES: [(&str, &str); 5] = [
+    ("Lowest", "#6b7280"),
+    ("Low", "#2563eb"),
+    ("Normal", "#15803d"),
+    ("High", "#c2410c"),
+    ("Urgent", "#dc2626"),
+];
+
+/// AgentMail's `POST /v0/inboxes/{inbox}/messages/send`, with a plain text and an HTML body.
+///
+/// AgentMail sends one email per `Idempotency-Key` for 24 hours, so a retry after an answer that
+/// got lost doesn't send a second one. `delivery_id` stays the same over a delivery's retries. The
+/// request's hash is in the key too, because a used key with other content (the target was edited
+/// between two attempts) is refused with the same 409 as one that is still being sent.
+pub fn render_agentmail(
+    target: &AgentMailTarget,
+    n: &Notification,
+    delivery_id: &str,
+) -> RenderedRequest {
+    let priority = n.priority.clamp(1, 5);
+    let message = n.text();
+    let link = n.url.as_deref().map(str::trim).filter(|u| is_http_url(u));
+    let mut footer = format!("{} · priority {priority}", n.source_name);
+    if !n.tags.is_empty() {
+        footer = format!("{footer} · {}", n.tags.join(", "));
+    }
+
+    let mut text = message.clone();
+    if let Some(link) = link {
+        text = format!("{text}\n\n{link}");
+    }
+    text = format!("{text}\n\n{footer}\n");
+
+    // A subject is one line.
+    let subject = n.heading().split_whitespace().collect::<Vec<_>>().join(" ");
+    let body = json!({
+        "to": target.recipients().collect::<Vec<_>>(),
+        "subject": cut(&subject, 200),
+        "text": text,
+        "html": email_html(n, link),
+    })
+    .to_string();
+
+    let mut url = reqwest::Url::parse(match target.region {
+        AgentMailRegion::Us => "https://api.agentmail.to",
+        AgentMailRegion::Eu => "https://api.agentmail.eu",
+    })
+    .expect("a valid URL");
+    url.path_segments_mut().expect("an http URL").extend([
+        "v0",
+        "inboxes",
+        target.inbox.trim(),
+        "messages",
+        "send",
+    ]);
+    let url = url.to_string();
+    let hash = sha256_hex(&format!("{url}\n{body}"));
+    RenderedRequest {
+        method: "POST".into(),
+        headers: vec![
+            ("Content-Type".into(), "application/json".into()),
+            (
+                "Authorization".into(),
+                format!("Bearer {}", target.api_key.trim()),
+            ),
+            (
+                "Idempotency-Key".into(),
+                format!("{delivery_id}-{}", &hash[..16]),
+            ),
+        ],
+        url,
+        body,
+    }
+}
+
+/// The email as a rounded card: source and priority, title, body, a button for the link, and tags.
+///
+/// Mail apps support little of HTML and CSS, hence the tables and inline styles. The `<style>` only
+/// adds dark mode where it's understood. Outlook on Windows shows the corners square.
+fn email_html(n: &Notification, link: Option<&str>) -> String {
+    let (priority, colour) = EMAIL_PRIORITIES[n.priority.clamp(1, 5) as usize - 1];
+    let mut rows = format!(
+        r#"<tr><td style="padding:24px 28px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+<td class="muted" style="font-size:13px;font-weight:600;color:#6b7280">{}</td>
+<td align="right" style="padding-left:12px"><span style="display:inline-block;padding:3px 11px;border-radius:999px;background:{colour};color:#ffffff;font-size:12px;font-weight:600;white-space:nowrap">{priority}</span></td>
+</tr></table></td></tr>
+<tr><td class="title" style="padding:14px 28px 0;font-size:21px;line-height:1.35;font-weight:700;color:#111827;word-break:break-word">{}</td></tr>
+"#,
+        escape_html(&n.source_name),
+        escape_html(n.heading()),
+    );
+    // Without a body, the text would only repeat the title.
+    if let Some(body) = n.body.as_deref() {
+        // Outlook ignores `white-space`, so line breaks and indents are spelled out.
+        let body = escape_html(body)
+            .replace("\r\n", "\n")
+            .replace('\n', "<br>")
+            .replace("  ", "&nbsp; ");
+        rows.push_str(&format!(
+            r#"<tr><td class="text" style="padding:10px 28px 0;font-size:15px;line-height:1.6;color:#374151;word-break:break-word">{body}</td></tr>
+"#
+        ));
+    }
+    if let Some(link) = link {
+        rows.push_str(&format!(
+            r#"<tr><td style="padding:20px 28px 0"><a href="{}" style="display:inline-block;padding:10px 20px;border-radius:8px;background:{colour};color:#ffffff;font-size:14px;font-weight:600;text-decoration:none">Open link</a></td></tr>
+"#,
+            escape_html(link)
+        ));
+    }
+    if !n.tags.is_empty() {
+        let tags: Vec<String> = n
+            .tags
+            .iter()
+            .map(|t| {
+                format!(
+                    r#"<span class="tag" style="display:inline-block;margin:0 6px 6px 0;padding:2px 9px;border-radius:6px;background:#f3f4f6;color:#4b5563;font-size:12px">{}</span>"#,
+                    escape_html(t)
+                )
+            })
+            .collect();
+        rows.push_str(&format!(
+            r#"<tr><td style="padding:20px 28px 0">{}</td></tr>
+"#,
+            tags.join(" ")
+        ));
+    }
+    format!(
+        r#"<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark">
+<style>@media (prefers-color-scheme: dark) {{
+.page {{ background:#111318 !important }} .card {{ background:#1c1f26 !important; border-color:#2e3340 !important }}
+.title {{ color:#f3f4f6 !important }} .text {{ color:#d1d5db !important }} .muted {{ color:#9ca3af !important }}
+.tag {{ background:#2a2f3a !important; color:#c3c8d4 !important }} }}</style></head>
+<body class="page" style="margin:0;padding:0;background:#f3f4f6">
+<table role="presentation" class="page" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6"><tr><td align="center" style="padding:32px 16px">
+<table role="presentation" class="card" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #e5e7eb;border-radius:16px;border-collapse:separate;text-align:left;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+{rows}<tr><td style="height:24px;line-height:24px;font-size:0">&nbsp;</td></tr>
+</table></td></tr></table></body></html>
+"#
+    )
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 /// The Claude Monitor's colours by priority.
 const MONITOR_COLOURS: [&str; 5] = ["grey", "white", "cyan", "orange", "red"];
 
@@ -275,30 +428,50 @@ fn cut(s: &str, max: usize) -> String {
     out
 }
 
-pub async fn send(client: &reqwest::Client, target: Target<'_>, n: &Notification) -> Outcome {
+/// Sends `n` to a target once. `delivery_id` is the same for every attempt of one delivery, for
+/// services that can recognise a repeated request.
+pub async fn send(
+    client: &reqwest::Client,
+    target: Target<'_>,
+    n: &Notification,
+    delivery_id: &str,
+) -> Outcome {
     let started = Instant::now();
     let rendered = match target {
         Target::Http(t) => render(t, &n.template_value()),
         Target::Apprise(t) => render_apprise(t, &n.template_value()),
         Target::Discord(t) => Ok(render_discord(t, n)),
         Target::Ntfy(t) => Ok(render_ntfy(t, n)),
+        Target::AgentMail(t) => Ok(render_agentmail(t, n, delivery_id)),
         Target::ClaudeMonitor(t) => Ok(render_monitor(t, n)),
     };
     let mut outcome = match rendered {
         Ok(request) => execute(client, request, target.timeout_secs(), started).await,
         Err(e) => failed(started, e, false, None),
     };
-    if let Target::Apprise(_) = target
-        && outcome.http_status == Some(424)
-    {
-        // Apprise answers 424 when a service it notified failed, which is usually worth retrying.
-        outcome.retryable = true;
-        outcome.error = Some(
-            "HTTP 424: Apprise couldn't notify at least one service, or no URL matched the tag"
-                .into(),
-        );
-    }
+    explain(target, &mut outcome);
     outcome
+}
+
+/// What a status means to a particular service, where that differs from the general rules.
+fn explain(target: Target<'_>, outcome: &mut Outcome) {
+    match (target, outcome.http_status) {
+        // Apprise answers 424 when a service it notified failed, which is usually worth retrying.
+        (Target::Apprise(_), Some(424)) => {
+            outcome.retryable = true;
+            outcome.error = Some(
+                "HTTP 424: Apprise couldn't notify at least one service, or no URL matched the tag"
+                    .into(),
+            );
+        }
+        // Never "key used for another message", since the key has the request's hash in it.
+        (Target::AgentMail(_), Some(409)) => {
+            outcome.retryable = true;
+            outcome.error =
+                Some("HTTP 409: AgentMail is still working on an earlier attempt".into());
+        }
+        _ => {}
+    }
 }
 
 fn failed(
@@ -529,6 +702,78 @@ mod tests {
         assert!(body["message"].as_str().unwrap().len() <= 4096);
         assert_eq!(body["markdown"], true);
         assert!(body.get("tags").is_none());
+    }
+
+    #[test]
+    fn renders_agentmail_messages() {
+        let mut t: AgentMailTarget = serde_json::from_value(json!({
+            "name": "Email", "apiKey": " am_secret ", "inbox": " nas@agentmail.to ",
+            "to": ["me@example.com", " ", "you@example.org "]
+        }))
+        .unwrap();
+        let n = note(Some("Disk\n<full>"), Some("97 % & rising"), 5);
+        let r = render_agentmail(&t, &n, "d1");
+        assert_eq!(
+            r.url,
+            "https://api.agentmail.to/v0/inboxes/nas@agentmail.to/messages/send"
+        );
+        assert_eq!(
+            r.headers[1],
+            ("Authorization".into(), "Bearer am_secret".into())
+        );
+        let shown = serde_json::to_string(&r).unwrap();
+        assert!(!shown.contains("am_secret"), "{shown}");
+        let body: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(body["to"], json!(["me@example.com", "you@example.org"]));
+        assert_eq!(body["subject"], "Disk <full>");
+        assert_eq!(
+            body["text"],
+            "97 % & rising\n\nhttps://nas.lan/storage\n\nNAS · priority 5 · disk\n"
+        );
+        let html = body["html"].as_str().unwrap();
+        assert!(html.contains("&lt;full&gt;") && html.contains("97 % &amp; rising"));
+        assert!(html.contains("href=\"https://nas.lan/storage\"") && !html.contains("<full>"));
+        assert!(html.contains(">NAS<") && html.contains(">Urgent<") && html.contains(">disk<"));
+
+        // The key is the same for a retry, and another one for another delivery or other content.
+        let key = |r: &RenderedRequest| r.headers[2].1.clone();
+        assert_eq!(r.headers[2].0, "Idempotency-Key");
+        assert_eq!(key(&r), key(&render_agentmail(&t, &n, "d1")));
+        assert_ne!(key(&r), key(&render_agentmail(&t, &n, "d2")));
+        t.to.pop();
+        assert_ne!(key(&r), key(&render_agentmail(&t, &n, "d1")));
+
+        // No title, an unsafe link, the EU service and an inbox that can't leave its path segment.
+        t.region = AgentMailRegion::Eu;
+        t.inbox = "a/../b?c@x.eu".into();
+        let mut n = note(None, Some("hi"), 1);
+        n.url = Some("javascript:alert(1)".into());
+        let r = render_agentmail(&t, &n, "d1");
+        assert_eq!(
+            r.url,
+            "https://api.agentmail.eu/v0/inboxes/a%2F..%2Fb%3Fc@x.eu/messages/send"
+        );
+        let body: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(body["subject"], "NAS");
+        assert!(!r.body.contains("javascript"));
+    }
+
+    #[test]
+    fn retries_agentmail_conflicts() {
+        let t: AgentMailTarget =
+            serde_json::from_value(json!({"name": "Email", "inbox": "a@agentmail.to"})).unwrap();
+        let h: HttpTarget =
+            serde_json::from_value(json!({"name": "Hook", "url": "http://x"})).unwrap();
+        for (target, status, retryable) in [
+            (Target::AgentMail(&t), 409, true),
+            (Target::AgentMail(&t), 403, false),
+            (Target::Http(&h), 409, false),
+        ] {
+            let mut outcome = failed(Instant::now(), "HTTP".into(), false, None);
+            outcome.http_status = Some(status);
+            explain(target, &mut outcome);
+            assert_eq!(outcome.retryable, retryable, "{target:?} {status}");
+        }
     }
 
     #[test]

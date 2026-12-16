@@ -1,4 +1,4 @@
-import type { AppriseData, DedupData, DiscordData, FilterData, GroupData, HttpData, MonitorData, NtfyData, QuietHours, RetryPolicy, SourceData, TargetData, TargetType } from "../api";
+import type { AgentMailData, AppriseData, DedupData, DiscordData, FilterData, GroupData, HttpData, MonitorData, NtfyData, QuietHours, RetryPolicy, SourceData, TargetData, TargetType } from "../api";
 
 export const defaultRetry: RetryPolicy = {
   maxAttempts: 8,
@@ -58,6 +58,14 @@ export const newNtfy = (): NtfyData => ({
   markdown: false,
 });
 
+export const newAgentMail = (): AgentMailData => ({
+  ...common("Email"),
+  apiKey: "",
+  inbox: "",
+  to: [""],
+  region: "us",
+});
+
 export const newMonitor = (): MonitorData => ({
   ...common("Claude Monitor"),
   // The Pi's containers can't resolve .local names; use the board's IP, shown on its screen.
@@ -101,6 +109,12 @@ export const presets: Preset[] = [
     label: "ntfy",
     description: "Push to the ntfy app on a phone, through ntfy.sh or your own ntfy server",
     make: newNtfy,
+  },
+  {
+    type: "agentmail",
+    label: "Email (AgentMail)",
+    description: "An email to any address, from a free AgentMail inbox, without a domain of your own",
+    make: newAgentMail,
   },
   {
     type: "claude-monitor",

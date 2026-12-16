@@ -93,6 +93,16 @@ export type NtfyData = TargetCommon & {
   tags: boolean;
   markdown: boolean;
 };
+export type AgentMailData = TargetCommon & {
+  /** Write-only: the server never sends a saved key back. Empty keeps the saved one. */
+  apiKey: string;
+  /** From the server: a key is saved. */
+  apiKeySet?: boolean;
+  /** The inbox it is sent from, by its email address. */
+  inbox: string;
+  to: string[];
+  region: "us" | "eu";
+};
 export type MonitorData = TargetCommon & {
   /** The board's address. */
   url: string;
@@ -116,11 +126,11 @@ export type AppriseData = {
   retry: RetryPolicy;
   quietHours?: QuietHours;
 };
-export type TargetData = HttpData | DiscordData | NtfyData | MonitorData | AppriseData;
+export type TargetData = HttpData | DiscordData | NtfyData | AgentMailData | MonitorData | AppriseData;
 
 export type GroupData = { name: string };
 
-export const targetTypes = ["http", "discord", "ntfy", "claude-monitor", "apprise"] as const;
+export const targetTypes = ["http", "discord", "ntfy", "agentmail", "claude-monitor", "apprise"] as const;
 export type TargetType = (typeof targetTypes)[number];
 export type NodeType = "source" | "filter" | "dedup" | "group" | TargetType;
 export type NodeData = SourceData | FilterData | DedupData | GroupData | TargetData;

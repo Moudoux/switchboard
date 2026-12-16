@@ -120,7 +120,7 @@ async fn attempt_inner(state: &AppState, id: &str) -> sqlx::Result<()> {
         )
         .await;
     };
-    let outcome = send::send(&state.http, target, &n).await;
+    let outcome = send::send(&state.http, target, &n, &d.id).await;
     let retry = target.retry();
 
     sqlx::query(

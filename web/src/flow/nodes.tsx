@@ -7,6 +7,7 @@ import { Handle, Position, useNodeConnections, type Node, type NodeProps } from 
 import type { ReactNode } from "react";
 import {
   formatDuration,
+  type AgentMailData,
   type AppriseData,
   type DedupData,
   type DiscordData,
@@ -30,6 +31,7 @@ export type HttpNodeT = Node<HttpData & Flags, "http">;
 export type AppriseNodeT = Node<AppriseData & Flags, "apprise">;
 export type DiscordNodeT = Node<DiscordData & Flags, "discord">;
 export type NtfyNodeT = Node<NtfyData & Flags, "ntfy">;
+export type AgentMailNodeT = Node<AgentMailData & Flags, "agentmail">;
 export type MonitorNodeT = Node<MonitorData & Flags, "claude-monitor">;
 
 export function SourceNode({ data, selected }: NodeProps<SourceNodeT>) {
@@ -206,6 +208,19 @@ export function NtfyNode({ data, selected }: NodeProps<NtfyNodeT>) {
   );
 }
 
+export function AgentMailNode({ data, selected }: NodeProps<AgentMailNodeT>) {
+  const to = data.to.map((a) => a.trim()).filter(Boolean);
+  const keySet = data.apiKeySet || data.apiKey.trim() !== "";
+  return (
+    <TargetCard kind="agentmail" letter="@" label="Email" data={data} selected={selected}>
+      <div className={`node-meta ${to.length ? "mono" : "warn"}`} title={to.join(", ")}>
+        {to.length ? `${to[0]}${to.length > 1 ? ` +${to.length - 1}` : ""}` : "no address yet"}
+      </div>
+      {!keySet && <div className="node-meta warn">no API key yet</div>}
+    </TargetCard>
+  );
+}
+
 export function MonitorNode({ data, selected }: NodeProps<MonitorNodeT>) {
   return (
     <TargetCard kind="claude-monitor" letter="M" label="Claude Monitor" data={data} selected={selected}>
@@ -235,6 +250,7 @@ export const nodeTypes = {
   http: HttpNode,
   discord: DiscordNode,
   ntfy: NtfyNode,
+  agentmail: AgentMailNode,
   "claude-monitor": MonitorNode,
   apprise: AppriseNode,
 };

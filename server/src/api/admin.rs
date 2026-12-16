@@ -15,7 +15,7 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use super::{ApiError, ApiResult};
 use crate::engine::{self, send};
-use crate::graph::{Graph, NodeKind};
+use crate::graph::{Graph, NodeKind, Target};
 use crate::notification::{Input, Notification};
 use crate::state::AppState;
 use crate::util::{now_ms, random_token, sha256_hex};
@@ -34,10 +34,56 @@ pub fn routes() -> Router<AppState> {
         .route("/events", get(events))
 }
 
+/// The API keys of AgentMail nodes are write-only: the GUI gets `apiKeySet` in place of the key.
+fn hide_keys(graph: &mut Value) {
+    for node in agentmail_nodes(graph) {
+        let data = &mut node["data"];
+        let set = data["apiKey"]
+            .as_str()
+            .is_some_and(|k| !k.trim().is_empty());
+        data["apiKey"] = json!("");
+        data["apiKeySet"] = json!(set);
+    }
+}
+
+/// The other way round, on saving: a node sent without its key keeps the one in `stored`.
+fn restore_keys(graph: &mut Value, stored: &Value) {
+    for node in agentmail_nodes(graph) {
+        let id = node["id"].clone();
+        let Some(data) = node["data"].as_object_mut() else {
+            continue;
+        };
+        data.remove("apiKeySet");
+        let given = data.get("apiKey").and_then(Value::as_str).unwrap_or("");
+        if !given.trim().is_empty() {
+            continue;
+        }
+        let kept = stored["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|n| n["id"] == id && n["type"] == "agentmail")
+            .and_then(|n| n["data"]["apiKey"].as_str());
+        if let Some(key) = kept {
+            data.insert("apiKey".into(), json!(key));
+        }
+    }
+}
+
+fn agentmail_nodes(graph: &mut Value) -> impl Iterator<Item = &mut Value> {
+    graph
+        .get_mut("nodes")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter(|n| n["type"] == "agentmail" && n["data"].is_object())
+}
+
 async fn get_graph(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    let (version, graph) = crate::db::load_graph(&state.db)
+    let (version, mut graph) = crate::db::load_graph(&state.db)
         .await
         .map_err(ApiError::internal)?;
+    hide_keys(&mut graph);
     let tokens: Vec<(String, String, i64)> =
         sqlx::query_as("SELECT node_id, prefix, created_at FROM source_tokens")
             .fetch_all(&state.db)
@@ -60,23 +106,24 @@ struct PutGraph {
 
 async fn put_graph(
     State(state): State<AppState>,
-    Json(req): Json<PutGraph>,
+    Json(mut req): Json<PutGraph>,
 ) -> ApiResult<Json<Value>> {
-    let graph: Graph = serde_json::from_value(req.graph.clone())
-        .map_err(|e| ApiError::bad_request(format!("the graph doesn't parse: {e}")))?;
-    let errors = graph.validate();
-    if !errors.is_empty() {
-        return Err(ApiError::bad_request("the graph has problems").with_details(errors));
-    }
     let mut tx = state.db.begin().await?;
-    let current: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM graph_versions")
-        .fetch_one(&mut *tx)
-        .await?;
+    let (current, stored) = crate::db::load_graph(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
     if current != req.version {
         return Err(ApiError::new(
             axum::http::StatusCode::CONFLICT,
             "the graph was changed elsewhere since you opened it; reload to see it",
         ));
+    }
+    restore_keys(&mut req.graph, &stored);
+    let graph: Graph = serde_json::from_value(req.graph.clone())
+        .map_err(|e| ApiError::bad_request(format!("the graph doesn't parse: {e}")))?;
+    let errors = graph.validate();
+    if !errors.is_empty() {
+        return Err(ApiError::bad_request("the graph has problems").with_details(errors));
     }
     let version: i64 = sqlx::query_scalar(
         "INSERT INTO graph_versions (created_at, graph) VALUES (?, ?) RETURNING id",
@@ -376,7 +423,10 @@ async fn retry_delivery(
 
 #[derive(Deserialize)]
 struct TestRequest {
-    /// The node type: `http` (the default), `discord`, `ntfy`, `claude-monitor` or `apprise`.
+    /// The node's id, to use its saved API key when the GUI doesn't have it.
+    id: Option<String>,
+    /// The node type: `http` (the default), `discord`, `ntfy`, `agentmail`, `claude-monitor` or
+    /// `apprise`.
     #[serde(default = "default_test_type", rename = "type")]
     kind: String,
     /// The node's data, as in the graph.
@@ -403,8 +453,18 @@ async fn test_target(
         data: Default::default(),
     });
     input.validate().map_err(ApiError::bad_request)?;
-    let node: NodeKind = serde_json::from_value(json!({ "type": req.kind, "data": req.target }))
-        .map_err(|e| ApiError::bad_request(format!("the target doesn't parse: {e}")))?;
+    let mut node: NodeKind =
+        serde_json::from_value(json!({ "type": req.kind, "data": req.target }))
+            .map_err(|e| ApiError::bad_request(format!("the target doesn't parse: {e}")))?;
+    if let NodeKind::AgentMail(t) = &mut node
+        && t.api_key.trim().is_empty()
+    {
+        let graph = state.graph();
+        match req.id.as_deref().and_then(|id| graph.target(id)) {
+            Some(Target::AgentMail(saved)) => t.api_key = saved.api_key.clone(),
+            _ => return Err(ApiError::bad_request("enter the AgentMail API key first")),
+        }
+    }
     let target = node
         .as_target()
         .ok_or_else(|| ApiError::bad_request("only targets can be tested"))?;
@@ -421,7 +481,9 @@ async fn test_target(
         icon: input.icon.filter(|i| !i.trim().is_empty()),
         data: Value::Object(input.data),
     };
-    let outcome = send::send(&state.http, target, &n).await;
+    // Every test is a message of its own.
+    let delivery_id = format!("test-{}", uuid::Uuid::now_v7());
+    let outcome = send::send(&state.http, target, &n, &delivery_id).await;
     Ok(Json(
         serde_json::to_value(outcome).map_err(ApiError::internal)?,
     ))
@@ -506,6 +568,52 @@ mod tests {
 
     fn titles(rows: &[Value]) -> Vec<&str> {
         rows.iter().map(|r| r["title"].as_str().unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn agentmail_keys_are_write_only() {
+        let (state, path) = state(json!({"nodes": [], "edges": []})).await;
+        let graph = |key: &str, to: &str| {
+            json!({"nodes": [{"id": "mail", "type": "agentmail", "position": {"x": 1, "y": 2}, "data": {
+                "name": "Email", "apiKey": key, "apiKeySet": true, "inbox": "nas@agentmail.to", "to": [to]
+            }}], "edges": []})
+        };
+        let put = |version: i64, graph: Value| {
+            put_graph(State(state.clone()), Json(PutGraph { version, graph }))
+        };
+        let key = || match state.graph().target("mail") {
+            Some(Target::AgentMail(t)) => (t.api_key.clone(), t.to[0].clone()),
+            other => panic!("{other:?}"),
+        };
+
+        // There is no key to keep yet.
+        assert!(put(0, graph("", "a@example.com")).await.is_err());
+        assert!(put(0, graph("am_one", "a@example.com")).await.is_ok());
+        let Json(shown) = get_graph(State(state.clone()))
+            .await
+            .unwrap_or_else(|_| panic!("get failed"));
+        assert!(!shown.to_string().contains("am_one"), "{shown}");
+        assert_eq!(shown["graph"]["nodes"][0]["data"]["apiKeySet"], true);
+        assert_eq!(shown["graph"]["nodes"][0]["position"]["x"], 1);
+
+        // Saving what the GUI was given keeps the key, and a new key replaces it.
+        assert!(put(1, graph("", "b@example.com")).await.is_ok());
+        assert_eq!(key(), ("am_one".into(), "b@example.com".into()));
+        let (_, stored) = crate::db::load_graph(&state.db).await.unwrap();
+        assert_eq!(stored["nodes"][0]["data"]["apiKey"], "am_one");
+        assert!(stored["nodes"][0]["data"].get("apiKeySet").is_none());
+        assert!(put(2, graph("am_two", "b@example.com")).await.is_ok());
+        assert_eq!(key().0, "am_two");
+
+        // Another node doesn't get it.
+        let mut other = graph("", "b@example.com");
+        other["nodes"][0]["id"] = json!("mail-2");
+        assert!(put(3, other).await.is_err());
+
+        state.db.close().await;
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 
     #[tokio::test]

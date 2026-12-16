@@ -29,7 +29,9 @@ pub async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
 }
 
 /// The newest saved graph, as the GUI sent it, with its version; an empty graph before the first save.
-pub async fn load_graph(db: &SqlitePool) -> anyhow::Result<(i64, serde_json::Value)> {
+pub async fn load_graph(
+    db: impl sqlx::SqliteExecutor<'_>,
+) -> anyhow::Result<(i64, serde_json::Value)> {
     let row: Option<(i64, String)> =
         sqlx::query_as("SELECT id, graph FROM graph_versions ORDER BY id DESC LIMIT 1")
             .fetch_optional(db)

@@ -159,6 +159,10 @@ function Editor() {
     try {
       const r = await api<{ version: number }>("/api/graph", { method: "PUT", json: { version: loaded.version, graph } });
       setLoaded({ ...loaded, version: r.version, graph });
+      // API keys are write-only once saved, so they don't stay in the page either.
+      setNodes((ns) =>
+        ns.map((n) => (n.type === "agentmail" ? { ...n, data: { ...n.data, apiKey: "", apiKeySet: true } } : n)),
+      );
       setSavedIds(new Set(graph.nodes.map((n) => n.id)));
       setDirty(false);
       setStatus({ kind: "ok", text: `Saved as version ${r.version}. New notifications use it now.` });

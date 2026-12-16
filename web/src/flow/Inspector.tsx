@@ -5,6 +5,7 @@ import {
   api,
   describe,
   formatDuration,
+  type AgentMailData,
   type AppriseData,
   type DedupData,
   type DiscordData,
@@ -47,6 +48,7 @@ export function Inspector(props: Props) {
       {props.type === "http" && <HttpForm {...props} data={props.data as HttpData} />}
       {props.type === "discord" && <DiscordForm {...props} data={props.data as DiscordData} />}
       {props.type === "ntfy" && <NtfyForm {...props} data={props.data as NtfyData} />}
+      {props.type === "agentmail" && <AgentMailForm {...props} data={props.data as AgentMailData} />}
       {props.type === "claude-monitor" && <MonitorForm {...props} data={props.data as MonitorData} />}
       {props.type === "apprise" && <AppriseForm {...props} data={props.data as AppriseData} />}
       <div className="inspector-footer">
@@ -501,6 +503,78 @@ function NtfyForm({ data, onChange }: Props & { data: NtfyData }) {
   );
 }
 
+// ---- Email target, through AgentMail ------------------------------------------------------------
+
+function AgentMailForm({ id, data, onChange }: Props & { data: AgentMailData }) {
+  const set = (patch: Partial<AgentMailData>) => onChange({ ...data, ...patch });
+  return (
+    <>
+      <h2>Email target</h2>
+      <p className="muted">
+        Emails each notification to any address, from an inbox at <a href="https://www.agentmail.to" target="_blank" rel="noreferrer">AgentMail</a>.
+        The title is the subject; the body, link, source, priority and tags are in the message. If it gives up, the
+        notification goes on through <span className="tag-fallback">fallback</span>.
+      </p>
+      <Name value={data.name} onChange={(name) => set({ name })} />
+      <div className="field">
+        <span>Send to</span>
+        {data.to.map((address, i) => (
+          <div className="header-row" style={{ gridTemplateColumns: "1fr auto" }} key={i}>
+            <input
+              className="mono"
+              type="email"
+              placeholder="you@example.com"
+              value={address}
+              onChange={(e) => set({ to: data.to.map((x, j) => (j === i ? e.target.value : x)) })}
+            />
+            <button className="icon" title="Remove" onClick={() => set({ to: data.to.filter((_, j) => j !== i) })}>
+              ×
+            </button>
+          </div>
+        ))}
+        <button onClick={() => set({ to: [...data.to, ""] })}>Add address</button>
+        <div className="muted small">
+          They all get the same email and see each other's addresses. Use a target each to keep them apart.
+        </div>
+      </div>
+      <label className="field">
+        <span>Send from</span>
+        <input
+          className="mono"
+          type="email"
+          value={data.inbox}
+          placeholder="your-inbox@agentmail.to"
+          onChange={(e) => set({ inbox: e.target.value })}
+        />
+        <div className="muted small">The address of an inbox in your AgentMail account.</div>
+      </label>
+      <label className="field">
+        <span>API key</span>
+        <input
+          className="mono"
+          type="password"
+          autoComplete="off"
+          value={data.apiKey}
+          placeholder={data.apiKeySet ? "saved; type a new one to replace it" : "am_…"}
+          onChange={(e) => set({ apiKey: e.target.value })}
+        />
+        <div className="muted small">
+          From <code>console.agentmail.to</code>. The <code>message_send</code> permission is all it needs. It isn't
+          shown again after saving.
+        </div>
+      </label>
+      <label className="field">
+        <span>Region</span>
+        <select value={data.region} onChange={(e) => set({ region: e.target.value as AgentMailData["region"] })}>
+          <option value="us">US (agentmail.to)</option>
+          <option value="eu">EU (agentmail.eu)</option>
+        </select>
+      </label>
+      <TargetCommon id={id} type="agentmail" data={data} onChange={onChange} />
+    </>
+  );
+}
+
 // ---- Claude Monitor target ---------------------------------------------------------------------
 
 function MonitorForm({ data, onChange }: Props & { data: MonitorData }) {
@@ -656,7 +730,7 @@ function AppriseForm({ data, onChange }: Props & { data: AppriseData }) {
 
 // ---- What every target has: retries, quiet hours and a test --------------------------------------
 
-function TargetCommon({ type, data, onChange }: { type: TargetType; data: TargetData; onChange: (d: TargetData) => void }) {
+function TargetCommon({ id, type, data, onChange }: { /** For a test with the saved API key. */ id?: string; type: TargetType; data: TargetData; onChange: (d: TargetData) => void }) {
   const set = (patch: Partial<TargetData>) => onChange({ ...data, ...patch } as TargetData);
   const setRetry = (patch: Partial<TargetData["retry"]>) => set({ retry: { ...data.retry, ...patch } });
   const quiet = data.quietHours ?? defaultQuietHours();
@@ -677,7 +751,8 @@ function TargetCommon({ type, data, onChange }: { type: TargetType; data: Target
       </div>
       <p className="muted small">
         The wait doubles after each failure, up to the longest wait, and honours a Retry-After header. Network errors,
-        timeouts, 408, 429 and 5xx are retried{type === "apprise" ? ", and so is Apprise's 424" : ""}; other 4xx answers
+        timeouts, 408, 429 and 5xx are retried
+        {type === "apprise" ? ", and so is Apprise's 424" : type === "agentmail" ? ", and so is AgentMail's 409" : ""}; other 4xx answers
         give up at once.
       </p>
       <h3>Quiet hours</h3>
@@ -764,7 +839,7 @@ function TargetCommon({ type, data, onChange }: { type: TargetType; data: Target
               tags: ["test"],
               ...(showsIcons && testIcon.trim() ? { icon: testIcon.trim() } : {}),
             };
-            setTest(await api<TestOutcome>("/api/test", { method: "POST", json: { type, target: data, notification } }));
+            setTest(await api<TestOutcome>("/api/test", { method: "POST", json: { id, type, target: data, notification } }));
           } catch (e) {
             setTest({ failed: describe(e) });
           } finally {

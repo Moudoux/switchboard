@@ -22,6 +22,7 @@
   --node-apprise: #e87fb0;
   --node-discord: #7f8cf0;
   --node-ntfy: #9bc25a;
+  --node-agentmail: #e0716c;
   --node-claude-monitor: #d6a04a;
   --node-group: #d9875f;
   --held: #b99af0;
@@ -171,6 +172,7 @@ main { flex: 1; min-height: 0; }
 .node-apprise { --kind: var(--node-apprise); }
 .node-discord { --kind: var(--node-discord); }
 .node-ntfy { --kind: var(--node-ntfy); }
+.node-agentmail { --kind: var(--node-agentmail); }
 .node-claude-monitor { --kind: var(--node-claude-monitor); }
 .node-icon { width: 18px; height: 18px; border-radius: 4px; object-fit: cover; vertical-align: -3px; margin-right: 0.35rem; }
 .node-dedup { --kind: var(--node-dedup); padding-right: 4.2rem; max-width: 18rem; }

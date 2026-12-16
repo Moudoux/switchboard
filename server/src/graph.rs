@@ -10,7 +10,7 @@
 //!   window, and through `duplicate` after that. What they've seen is kept in SQLite.
 //! - `group` nodes bundle targets: everything that reaches one goes on to every target (or
 //!   group) it connects to. A group can also be a target's fallback.
-//! - `http`, `discord`, `ntfy`, `claude-monitor` and `apprise` nodes are targets. Edges leaving
+//! - `http`, `discord`, `ntfy`, `agentmail`, `claude-monitor` and `apprise` nodes are targets. Edges leaving
 //!   by the `fallback` handle go to the targets (or groups) tried once this target has given up.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -47,6 +47,7 @@ pub enum NodeKind {
     Http(HttpTarget),
     Discord(DiscordTarget),
     Ntfy(NtfyTarget),
+    AgentMail(AgentMailTarget),
     #[serde(rename = "claude-monitor")]
     ClaudeMonitor(MonitorTarget),
     Apprise(AppriseTarget),
@@ -232,6 +233,41 @@ fn yes() -> bool {
     true
 }
 
+/// An email to any address, sent from an [AgentMail](https://www.agentmail.to) inbox.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMailTarget {
+    #[serde(flatten)]
+    pub common: TargetCommon,
+    /// An API key (`am_...`). A credential: the GUI's API takes it but never sends it back
+    /// (see `api::admin`).
+    #[serde(default)]
+    pub api_key: String,
+    /// The inbox it is sent from, by its email address.
+    pub inbox: String,
+    /// The addresses it is sent to, all in one email.
+    #[serde(default)]
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub region: AgentMailRegion,
+}
+
+impl AgentMailTarget {
+    /// The recipients, without the rows left empty in the GUI.
+    pub fn recipients(&self) -> impl Iterator<Item = &str> {
+        self.to.iter().map(|a| a.trim()).filter(|a| !a.is_empty())
+    }
+}
+
+/// Which of AgentMail's two separate services the inbox is on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentMailRegion {
+    #[default]
+    Us,
+    Eu,
+}
+
 /// The Claude Monitor's 320x240 screen, through its `/display` endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -304,6 +340,7 @@ pub enum Target<'a> {
     Http(&'a HttpTarget),
     Discord(&'a DiscordTarget),
     Ntfy(&'a NtfyTarget),
+    AgentMail(&'a AgentMailTarget),
     ClaudeMonitor(&'a MonitorTarget),
     Apprise(&'a AppriseTarget),
 }
@@ -314,6 +351,7 @@ impl<'a> Target<'a> {
             Target::Http(t) => &t.common,
             Target::Discord(t) => &t.common,
             Target::Ntfy(t) => &t.common,
+            Target::AgentMail(t) => &t.common,
             Target::ClaudeMonitor(t) => &t.common,
             Target::Apprise(t) => &t.common,
         }
@@ -648,6 +686,30 @@ impl Graph {
                         ));
                     }
                 }
+                NodeKind::AgentMail(t) => {
+                    check_target_common(&mut errors, name, Target::AgentMail(t));
+                    let key = t.api_key.trim();
+                    if key.is_empty() {
+                        errors.push(format!("target \"{name}\" needs an AgentMail API key"));
+                    } else if !key.chars().all(|c| c.is_ascii_graphic()) {
+                        errors.push(format!(
+                            "target \"{name}\": the API key can't contain spaces or special characters"
+                        ));
+                    }
+                    if !is_email(&t.inbox) {
+                        errors.push(format!(
+                            "target \"{name}\" needs the AgentMail inbox's email address"
+                        ));
+                    }
+                    if t.recipients().next().is_none() {
+                        errors.push(format!("target \"{name}\" needs an address to send to"));
+                    }
+                    for address in t.recipients().filter(|a| !is_email(a)) {
+                        errors.push(format!(
+                            "target \"{name}\": \"{address}\" is not an email address"
+                        ));
+                    }
+                }
                 NodeKind::ClaudeMonitor(t) => {
                     check_target_common(&mut errors, name, Target::ClaudeMonitor(t));
                     if !is_http_url(&t.url) {
@@ -741,6 +803,15 @@ pub fn is_http_url(s: &str) -> bool {
     reqwest::Url::parse(s.trim()).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
 }
 
+/// Looks like one bare email address. Whether it exists is for the mail service to say.
+fn is_email(s: &str) -> bool {
+    let s = s.trim();
+    s.split_once('@')
+        .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty())
+        && s.matches('@').count() == 1
+        && !s.contains(|c: char| c.is_whitespace() || c.is_control() || "<>,;:\"()".contains(c))
+}
+
 fn check_headers(errors: &mut Vec<String>, name: &str, headers: &[Header]) {
     for h in headers {
         if reqwest::header::HeaderName::from_bytes(h.name.as_bytes()).is_err() {
@@ -768,6 +839,7 @@ impl NodeKind {
             NodeKind::Http(t) => Some(Target::Http(t)),
             NodeKind::Discord(t) => Some(Target::Discord(t)),
             NodeKind::Ntfy(t) => Some(Target::Ntfy(t)),
+            NodeKind::AgentMail(t) => Some(Target::AgentMail(t)),
             NodeKind::ClaudeMonitor(t) => Some(Target::ClaudeMonitor(t)),
             NodeKind::Apprise(t) => Some(Target::Apprise(t)),
             _ => None,
@@ -1081,12 +1153,14 @@ mod tests {
                 {"id": "src", "type": "source", "data": {"name": "NAS", "icon": "https://example.com/nas.png"}},
                 {"id": "d", "type": "discord", "data": {"name": "Discord", "webhookUrl": "https://discord.com/api/webhooks/1/a"}},
                 {"id": "n", "type": "ntfy", "data": {"name": "Phone", "topic": "alerts"}},
-                {"id": "m", "type": "claude-monitor", "data": {"name": "Desk", "url": "http://192.168.1.51"}}
+                {"id": "m", "type": "claude-monitor", "data": {"name": "Desk", "url": "http://192.168.1.51"}},
+                {"id": "a", "type": "agentmail", "data": {"name": "Email", "apiKey": "am_x", "inbox": "nas@agentmail.to", "to": ["me@example.com", " "]}}
             ],
             "edges": [
                 {"id": "e1", "source": "src", "target": "d"},
                 {"id": "e2", "source": "d", "target": "n", "sourceHandle": "fallback"},
-                {"id": "e3", "source": "n", "target": "m", "sourceHandle": "fallback"}
+                {"id": "e3", "source": "n", "target": "m", "sourceHandle": "fallback"},
+                {"id": "e4", "source": "m", "target": "a", "sourceHandle": "fallback"}
             ]
         }))
         .unwrap();
@@ -1100,12 +1174,14 @@ mod tests {
                 {"id": "src", "type": "source", "data": {"name": "NAS", "icon": "nas.png"}},
                 {"id": "d", "type": "discord", "data": {"name": "Discord", "webhookUrl": "", "username": "My Discord bot", "mentionPriority": 7}},
                 {"id": "n", "type": "ntfy", "data": {"name": "Phone", "topic": "no spaces", "server": "ntfy.sh"}},
-                {"id": "m", "type": "claude-monitor", "data": {"name": "Desk", "url": "192.168.1.51", "textSize": 9}}
+                {"id": "m", "type": "claude-monitor", "data": {"name": "Desk", "url": "192.168.1.51", "textSize": 9}},
+                {"id": "a", "type": "agentmail", "data": {"name": "Email", "inbox": "nas", "to": ["Me <me@example.com>", "a@b@c"]}},
+                {"id": "b", "type": "agentmail", "data": {"name": "Email 2", "apiKey": "am x", "inbox": "nas@agentmail.to"}}
             ],
             "edges": [{"id": "e1", "source": "d", "target": "src", "sourceHandle": "fallback"}]
         }))
         .unwrap();
-        // The icon, 3 for Discord, 2 for ntfy, 2 for the monitor and the edge.
-        assert_eq!(bad.validate().len(), 9, "{:?}", bad.validate());
+        // The icon, 3 for Discord, 2 for ntfy, 2 for the monitor, 4 and 2 for the emails and the edge.
+        assert_eq!(bad.validate().len(), 15, "{:?}", bad.validate());
     }
 }

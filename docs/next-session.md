@@ -68,15 +68,24 @@ Published as the public repo https://github.com/Moudoux/switchboard (MIT licence
 - **Also:** Rust 1.100.1, Node 26, Debian 13 images, Ubuntu 26.04 runners, and no more stray box behind group nodes.
 - **Verified:** `just check` (34 tests), the multi-arch image, and starting a sign-in against the real Pocket ID (discovery and keys), and an HTTPS delivery to a public server. Run `cargo build` before testing by hand: `cargo test` doesn't rebuild `target/debug/switchboard`. **Not verified:** a complete sign-in with Pocket ID in a browser.
 
-### Unreleased: the shared security baseline (2026-12-15)
+### The shared security baseline (2026-12-15, released in 0.5.0)
 
-The same baseline as CashPulse, Ferrofluid, Tidemark and Driftwatch. Version still 0.4.2; bump it (and `web/package.json`) to release.
+The same baseline as CashPulse, Ferrofluid, Tidemark and Driftwatch.
 
 - **Audit:** `cargo audit -D warnings` passes, and runs in CI and in `just check` (`just audit` alone). `ecdsa` 0.17.1, `p521` 0.14.1 and `serde` 1.0.230 are in, as security and yank fixes newer than 7 days. One exception in `server/.cargo/audit.toml`: `chrono` (RUSTSEC-2026-0543, unmaintained), which is locked but never built (serde_with's `alloc` feature names `chrono_0_4?/alloc`, and Cargo locks optional dependencies behind weak features). `ring` is in `Cargo.lock` the same way, and isn't built either (`cargo tree -i ring --target all -e all` is empty).
 - **Held back by the 7-day rule (no advisory):** webauthn-rs 0.6.3 (drops `x509-parser`), rustls 0.23.49 (0.23.48 already offers X25519MLKEM768 first), aws-lc-rs 1.20.0, tokio 1.54.2, jiff 1.1.1, rand 0.10.5, tracing 0.1.45, tracing-subscriber 0.3.24, and their transitive updates. `cargo update` picks them up once they're old enough.
 - **Hardening:** `PR_SET_DUMPABLE` 0 at start (no core dumps, no ptrace or `/proc/<pid>/mem` by other processes of the user); default features off on every dependency; release profile with thin LTO, one codegen unit and stripped symbols. webauthn-rs is without `attestation`, which only adds attested passkeys; stored `Passkey`s are unchanged.
 - **OIDC, from CashPulse:** a fixed algorithm allowlist (on top of what the provider announces); `iat` required and `iat`/`nbf` not more than 60 s in the future; and a token signed with a key that isn't in the cached JWKS fetches the keys again during the same sign-in (at most once a minute). New tests: those checks, the key refresh, a replayed and an expired sign-in, token endpoint refusals (unknown code, wrong PKCE verifier), a discovery document for another issuer, and an unreachable provider.
 - **Also:** `rust-version = "1.100"` in `server/Cargo.toml`, and the builder image pinned to `rust:1.100.1-trixie`.
+
+### Version 0.5.0: email target through AgentMail (2026-12-16)
+
+- **What:** `agentmail` in the graph (`AgentMailTarget`: `apiKey`, `inbox`, `to`, `region` us|eu), `render_agentmail` in `engine/send.rs`. AgentMail was picked over Resend (needs a verified domain to email anyone but yourself) and Gmail over SMTP (an app password that can also read the mailbox, and a mail library).
+- **Idempotency:** the key is the delivery's id and a hash of the request. AgentMail answers 409 with the same code (`conflict`) for a request still in progress and for a key reused with other content; the hash rules out the second, so every 409 is retried. From its docs (`/errors.md`, `/knowledge-base/preventing-duplicate-sends.md`).
+- **Write-only API key:** `hide_keys` and `restore_keys` in `api/admin.rs`. `/api/test` takes the node's `id` to use the saved key. Discord, ntfy, Apprise and HTTP credentials are still sent to the GUI.
+- **Limits:** the free plan has 100 emails a day. A 429 carries a `Retry-After` of about a second even for the daily limit, so the default retries are used up in about 10 minutes and the fallback takes over.
+- **Look:** `email_html` draws a rounded card (tables and inline styles, with dark mode through a `<style>`). Checked in Chrome only, not in real mail apps.
+- **Not verified:** a real send with a real key, and whether a free account can email any address (the docs name no restriction, but no promise either).
 
 ## Next steps, in order
 
