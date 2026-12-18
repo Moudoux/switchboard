@@ -95,7 +95,7 @@ The same baseline as CashPulse, Ferrofluid, Tidemark and Driftwatch.
    - Add a Discord target (or convert the old preset node), set an icon on the source, and paste the channel's webhook URL in the GUI. The user pastes it; it's a credential, so don't ask for it in chat.
    - Use **Send a test notification**, then post real notifications with a source token.
    - Check the priority colours, `@here` at priority 5, long bodies (cut at 4000 characters), and a 429 from Discord's rate limit (it should honour `Retry-After`).
-2. **Deploy on the Pi** through `arch-config/pi`; propose the changes and let the user apply them:
+2. **Deploy on the Pi** through `system-config/pi`; propose the changes and let the user apply them:
    - A `switchboard` task: `~/stacks/switchboard/compose.yaml` from `deploy/compose.yaml`, `container_name: switchboard` on the external `nginx` network, and `SWITCHBOARD_ORIGIN=https://notify.devops.lan`.
    - A proxy template `notify.conf.template` from `deploy/nginx.conf.template`, plus its `include` line in `nginx.conf`.
    - DNS for `notify.devops.lan` if AdGuard doesn't already have a wildcard rewrite.

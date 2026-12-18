@@ -36,4 +36,4 @@ Start test servers with `setsid -f` so stopping a background shell doesn't stop 
 
 ## Deployment
 
-It runs on the Raspberry Pi as a Docker stack behind the nginx proxy, managed by taskpod from `~/Documents/Code/arch-config/pi`. Changes there go through that repo's task files and its `CLAUDE.md`, never by hand. `deploy/` has the compose file and the nginx site. The nginx site must not buffer `/api/events`.
+It runs on the Raspberry Pi as a Docker stack behind the nginx proxy, managed by taskpod from `~/Documents/Code/system-config/pi`. Changes there go through that repo's task files and its `CLAUDE.md`, never by hand. `deploy/` has the compose file and the nginx site. The nginx site must not buffer `/api/events`.
