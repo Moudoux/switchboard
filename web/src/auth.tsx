@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { browserSupportsWebAuthn, startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { api, ApiError } from "./api";
+import { Callout, CopyButton, Field, Icon } from "./ui";
 
 type Options = { ceremony: string; options: { publicKey: any } };
 
@@ -47,48 +48,58 @@ export function takeSsoResult(): string | undefined {
 export function describeSso(code: string): { ok: boolean; text: string } {
   switch (code) {
     case "linked":
-      return { ok: true, text: "Single sign-on is linked. You can sign in with it from now on." };
+      return { ok: true, text: "The account is linked. You can sign in with it from now on." };
     case "unlinked":
       return {
         ok: false,
         text:
-          "That single sign-on account isn't linked to Switchboard, so you weren't signed in. Sign in another way and link it under Settings, or use a link from switchboard enroll.",
+          "That account isn't linked to Switchboard yet. Sign in another way and link it under Settings, or run switchboard enroll on the server for a link.",
       };
     case "not-allowed":
       return {
         ok: false,
-        text: "That single sign-on account isn't in a group allowed to use Switchboard, so you weren't signed in.",
+        text: "That account isn't in a group that may use Switchboard.",
       };
     case "denied":
       return { ok: false, text: "The single sign-on provider didn't sign you in." };
     case "expired":
-      return { ok: false, text: "The single sign-on took too long or was already used. Try again." };
+      return { ok: false, text: "That took too long, or the sign-in was already used. Try again." };
     case "signed-out":
-      return { ok: false, text: "You were signed out before the link was made. Sign in and try again." };
+      return { ok: false, text: "You were signed out before the account was linked. Sign in and try again." };
     default:
-      return { ok: false, text: "Single sign-on didn't work; the server log has the details." };
+      return { ok: false, text: "Single sign-on didn't work. The server log has the details." };
   }
 }
 
 export function describeError(e: unknown): string {
   if (e instanceof ApiError) return e.message;
   if (e instanceof Error) {
-    if (e.name === "NotAllowedError") return "The passkey prompt was closed or timed out.";
+    if (e.name === "NotAllowedError") return "The passkey prompt was closed or timed out. Try again when you're ready.";
     if (e.name === "InvalidStateError") return "This device already has a passkey for Switchboard.";
-    if (e.name === "SecurityError") return "Passkeys need HTTPS with a trusted certificate, or localhost.";
+    if (e.name === "SecurityError") return "Passkeys only work over HTTPS with a trusted certificate, or on localhost.";
     return e.message;
   }
   return String(e);
 }
 
-function Shell({ children }: { children: React.ReactNode }) {
+export function Brand() {
+  return (
+    <div className="brand">
+      <svg className="brand-mark" viewBox="0 0 32 32" aria-hidden>
+        <rect width="32" height="32" rx="7" />
+        <path d="M9 10h6v4H9zm0 8h6v4H9zm8-4h6v4h-6z" />
+      </svg>
+      <span>Switchboard</span>
+    </div>
+  );
+}
+
+function Shell({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="auth-screen">
       <div className="auth-card">
-        <div className="brand brand-large">
-          <span className="brand-mark" aria-hidden />
-          Switchboard
-        </div>
+        <Brand />
+        <h1>{title}</h1>
         {children}
       </div>
     </div>
@@ -108,15 +119,17 @@ function SsoButton({ label, purpose, enrollToken, onError }: {
   label: string;
   purpose: SsoPurpose;
   enrollToken?: string;
-  onError: (message: string) => void;
+  onError: (message: string | undefined) => void;
 }) {
   const [busy, setBusy] = useState(false);
   return (
     <button
+      type="button"
       className="primary wide"
       disabled={busy}
       onClick={async () => {
         setBusy(true);
+        onError(undefined);
         try {
           await startSso(purpose, enrollToken);
         } catch (e) {
@@ -125,57 +138,76 @@ function SsoButton({ label, purpose, enrollToken, onError }: {
         }
       }}
     >
-      {busy ? "Going to sign-in…" : label}
+      <Icon name="user" /> {busy ? "Opening sign-in…" : label}
     </button>
   );
 }
 
-export function SignIn({ status, ssoResult, onDone }: { status: AuthStatus; ssoResult?: string; onDone: () => void }) {
+const enrollCommand = "docker exec -it switchboard switchboard enroll";
+
+export function SignIn({ status, ssoResult, unsaved, onDone }: {
+  status: AuthStatus;
+  ssoResult?: string;
+  /** The session ran out with changes in the editor, which are still there. */
+  unsaved: boolean;
+  onDone: () => void;
+}) {
   const [error, setError] = useState<string | undefined>(ssoResult && describeSso(ssoResult).text);
   const [busy, setBusy] = useState(false);
   const passkeys = status.passkeyLogin && status.hasPasskeys;
   if (!status.hasPasskeys && !status.hasIdentities && !status.sso?.autoRegister) {
     return (
-      <Shell>
-        <p>Nothing is set up to sign in with yet. On the server, run:</p>
-        <pre className="code">docker exec -it switchboard switchboard enroll</pre>
+      <Shell title="Welcome">
+        <p>There's no way to sign in yet. Run this on the server:</p>
+        <div className="code-block">
+          <pre>{enrollCommand}</pre>
+          <CopyButton text={enrollCommand} />
+        </div>
         <p className="muted">
-          It prints a one-time link to register the first passkey{status.sso ? " or link single sign-on" : ""}.
+          It prints a link that works once. Open it here to add your first passkey{status.sso ? " or link single sign-on" : ""}.
         </p>
       </Shell>
     );
   }
   return (
-    <Shell>
-      <p className="muted">Sign in to configure routing and see notifications.</p>
+    <Shell title={unsaved ? "Sign in again" : "Sign in"}>
+      {unsaved && (
+        <Callout>
+          Your session ran out. Your unsaved routing changes are still here{passkeys ? "; sign in with a passkey to keep them" : ""}.
+        </Callout>
+      )}
+      {error && <Callout kind="error">{error}</Callout>}
       {status.sso && <SsoButton label={status.sso.label} purpose="signIn" onError={setError} />}
       {passkeys && !browserSupportsWebAuthn() && (
-        <p className="error">This browser can't use passkeys. Open Switchboard over HTTPS in a current browser.</p>
+        <Callout kind="warn">This browser can't use passkeys here. Open Switchboard over HTTPS in an up-to-date browser.</Callout>
       )}
-      {passkeys && browserSupportsWebAuthn() && <button
-        className={status.sso ? "wide" : "primary wide"}
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true);
-          setError(undefined);
-          try {
-            await signIn();
-            onDone();
-          } catch (e) {
-            setError(describeError(e));
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        {busy ? "Waiting for passkey…" : "Sign in with a passkey"}
-      </button>}
+      {passkeys && browserSupportsWebAuthn() && (
+        <button
+          type="button"
+          className={status.sso ? "wide" : "primary wide"}
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setError(undefined);
+            try {
+              await signIn();
+              onDone();
+            } catch (e) {
+              setError(describeError(e));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <Icon name="key" /> {busy ? "Waiting for passkey…" : "Sign in with a passkey"}
+        </button>
+      )}
       {!passkeys && !status.sso && (
         <p className="muted">
-          Signing in with a passkey is turned off. Run <code>switchboard enroll</code> on the server for a one-time link.
+          Signing in with a passkey is turned off. Run <code>switchboard enroll</code> on the server for a link that works
+          once.
         </p>
       )}
-      {error && <p className="error">{error}</p>}
     </Shell>
   );
 }
@@ -185,39 +217,41 @@ export function Enroll({ token, sso, onDone }: { token: string; sso: AuthStatus[
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   return (
-    <Shell>
+    <Shell title="Set up sign-in">
+      <p className="muted">
+        {sso ? "Link your single sign-on account, or add a passkey on this device." : "Add a passkey on this device."} This
+        link works once.
+      </p>
+      {error && <Callout kind="error">{error}</Callout>}
       {sso && (
         <>
-          <p>Link your single sign-on account, so it can sign in to Switchboard. The link works once.</p>
           <SsoButton label={sso.label} purpose="enroll" enrollToken={token} onError={setError} />
-          <p className="muted small">Or register a passkey on this device instead:</p>
+          <div className="or">or</div>
         </>
       )}
-      {!sso && <p>Register a passkey on this device. The link works once.</p>}
-      <label className="field">
-        <span>Name for this passkey</span>
-        <input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
-      </label>
-      <button
-        className="primary wide"
-        disabled={busy || !name.trim()}
-        onClick={async () => {
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
           setBusy(true);
           setError(undefined);
           try {
             await registerPasskey(name.trim(), token);
             history.replaceState(null, "", "/");
             onDone();
-          } catch (e) {
-            setError(describeError(e));
+          } catch (err) {
+            setError(describeError(err));
           } finally {
             setBusy(false);
           }
         }}
       >
-        {busy ? "Waiting for passkey…" : "Register passkey"}
-      </button>
-      {error && <p className="error">{error}</p>}
+        <Field label="Name for this passkey" help="So you can tell your passkeys apart later.">
+          <input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+        </Field>
+        <button type="submit" className={sso ? "wide" : "primary wide"} disabled={busy || !name.trim()}>
+          <Icon name="key" /> {busy ? "Waiting for passkey…" : "Add passkey"}
+        </button>
+      </form>
     </Shell>
   );
 }

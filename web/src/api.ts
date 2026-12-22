@@ -221,27 +221,56 @@ export function describe(e: unknown): string {
 
 export function timeAgo(ms: number): string {
   const s = Math.round((Date.now() - ms) / 1000);
-  if (s < 0) return `in ${formatDuration(-s)}`;
-  if (s < 5) return "just now";
-  return `${formatDuration(s)} ago`;
+  if (s < 0) return `in ${roughDuration(-s)}`;
+  if (s < 10) return "just now";
+  return `${roughDuration(s)} ago`;
 }
 
+function roughDuration(s: number): string {
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  if (s < 86400) return `${Math.round(s / 3600)} h`;
+  const days = Math.round(s / 86400);
+  return days === 1 ? "1 day" : `${days} days`;
+}
+
+/** A length of time in full, such as "10 min" or "1 h 30 min". */
 export function formatDuration(s: number): string {
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.round(s / 60)}m`;
-  if (s < 86400) return `${Math.round(s / 3600)}h`;
-  return `${Math.round(s / 86400)}d`;
+  const parts = [
+    [Math.floor(s / 86400), "d"],
+    [Math.floor((s % 86400) / 3600), "h"],
+    [Math.floor((s % 3600) / 60), "min"],
+    [s % 60, "s"],
+  ].filter(([n]) => n);
+  return parts.map(([n, unit]) => `${n} ${unit}`).join(" ") || "0 s";
 }
 
+/** A date and time to the second, with the year only when it isn't this one. */
 export function formatTime(ms: number): string {
-  return new Date(ms).toLocaleString(undefined, {
+  const d = new Date(ms);
+  return d.toLocaleString(undefined, {
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
   });
 }
 
-/** Calls `onEvent` for every server event, reconnecting by itself. Returns a function that stops it. */
-export function subscribe(onEvent: (e: { kind: string; notificationId: string }) => void): () => void {
+export function formatDate(ms: number): string {
+  return new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+export const priorityNames: Record<number, string> = { 1: "Lowest", 2: "Low", 3: "Normal", 4: "High", 5: "Urgent" };
+
+/**
+ * Calls `onEvent` for every server event, reconnecting by itself, and `onConnected` as the
+ * connection comes and goes. Returns a function that stops it.
+ */
+export function subscribe(
+  onEvent: (e: { kind: string; notificationId: string }) => void,
+  onConnected: (connected: boolean) => void,
+): () => void {
   const source = new EventSource("/api/events");
+  source.onopen = () => onConnected(true);
+  source.onerror = () => onConnected(false);
   source.onmessage = (m) => {
     try {
       onEvent(JSON.parse(m.data));

@@ -1,4 +1,7 @@
-import type { AgentMailData, AppriseData, DedupData, DiscordData, FilterData, GroupData, HttpData, MonitorData, NtfyData, QuietHours, RetryPolicy, SourceData, TargetData, TargetType } from "../api";
+import type {
+  AgentMailData, AppriseData, DedupData, DiscordData, FilterData, GroupData, HttpData, MonitorData, NtfyData, QuietHours,
+  RetryPolicy, SourceData, TargetData, TargetType,
+} from "../api";
 
 export const defaultRetry: RetryPolicy = {
   maxAttempts: 8,
@@ -24,13 +27,6 @@ export function randomTopic(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(20));
   return "switchboard-" + Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
 }
-
-export type Preset = {
-  type: TargetType;
-  label: string;
-  description: string;
-  make: () => TargetData;
-};
 
 const common = (name: string) => ({
   name,
@@ -97,45 +93,6 @@ export const newApprise = (): AppriseData => ({
   timeoutSecs: 30,
 });
 
-export const presets: Preset[] = [
-  {
-    type: "discord",
-    label: "Discord",
-    description: "A message with an embed, coloured by priority, through a channel webhook",
-    make: newDiscord,
-  },
-  {
-    type: "ntfy",
-    label: "ntfy",
-    description: "Push to the ntfy app on a phone, through ntfy.sh or your own ntfy server",
-    make: newNtfy,
-  },
-  {
-    type: "agentmail",
-    label: "Email (AgentMail)",
-    description: "An email to any address, from a free AgentMail inbox, without a domain of your own",
-    make: newAgentMail,
-  },
-  {
-    type: "claude-monitor",
-    label: "Claude Monitor",
-    description: "Show it on the Claude Monitor's 320×240 screen",
-    make: newMonitor,
-  },
-  {
-    type: "apprise",
-    label: "Apprise",
-    description: "Telegram, email, Pushover and 100+ more, through an Apprise API server",
-    make: newApprise,
-  },
-  {
-    type: "http",
-    label: "Webhook",
-    description: "Any HTTP request, with a URL, headers and body built from templates",
-    make: newWebhook,
-  },
-];
-
 /**
  * A target made from one of the old HTTP presets, as its own kind of target: the address and
  * credentials carried over, with the name, retries and quiet hours. Null when it isn't one.
@@ -166,14 +123,14 @@ export function convertPreset(d: HttpData): { type: TargetType; data: TargetData
 }
 
 export const newSource = (): SourceData => ({ name: "New source", icon: "" });
-export const newGroup = (): GroupData => ({ name: "Group" });
+export const newGroup = (): GroupData => ({ name: "Everyone" });
 export const newDedup = (): DedupData => ({
-  name: "Dedupe",
+  name: "Skip repeats",
   key: "{{ n.source.id }}|{{ n.title }}|{{ n.body }}",
   windowSecs: 600,
 });
 export const newFilter = (): FilterData => ({
-  name: "Filter",
+  name: "Important?",
   mode: "all",
   conditions: [{ field: "priority", op: "gte", value: 4 }],
 });

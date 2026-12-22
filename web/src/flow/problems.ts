@@ -1,0 +1,92 @@
+// What still needs doing on a node, shown on its card and in its panel while editing. The server
+// checks the graph again on saving and has the last word; this only covers what's easily missed.
+
+import type { Edge, Node } from "@xyflow/react";
+import {
+  isTarget,
+  type AgentMailData,
+  type AppriseData,
+  type DiscordData,
+  type FilterData,
+  type HttpData,
+  type MonitorData,
+  type NodeType,
+  type NtfyData,
+} from "../api";
+import { needsValue, valueText } from "./conditions";
+
+/** `error`: the server refuses to save it. `hint`: it saves, but probably isn't finished. */
+export type Problem = { level: "error" | "hint"; text: string };
+
+const isUrl = (s: string) => {
+  try {
+    return /^https?:$/.test(new URL(s.trim()).protocol);
+  } catch {
+    return false;
+  }
+};
+const isEmail = (s: string) => /^[^\s@<>,;]+@[^\s@<>,;]+$/.test(s.trim());
+
+export function problemsOf(node: Node, edges: Edge[], hasToken: boolean): Problem[] {
+  const out: Problem[] = [];
+  const error = (text: string) => out.push({ level: "error", text });
+  const hint = (text: string) => out.push({ level: "hint", text });
+  const type = node.type as NodeType;
+  const data = node.data;
+
+  if (!String(data.name ?? "").trim()) error("Give it a name.");
+  switch (type) {
+    case "source":
+      if (!hasToken) hint("Make a token, so a project can send to this source.");
+      break;
+    case "filter":
+      for (const c of (data as FilterData).conditions) {
+        if (!c.field || c.field === "data.") error("Fill in which data field a condition looks at.");
+        else if (needsValue(c.op) && valueText(c.value).trim() === "") {
+          if (["gt", "gte", "lt", "lte"].includes(c.op)) error(`Fill in a number for the ${c.field} condition.`);
+          else hint(`The ${c.field} condition has no value to compare with.`);
+        }
+      }
+      break;
+    case "dedup":
+      if (!String(data.key ?? "").trim()) error("Fill in the key template.");
+      break;
+    case "discord":
+      if (!isUrl((data as DiscordData).webhookUrl)) error("Paste the channel's webhook URL.");
+      break;
+    case "ntfy": {
+      const d = data as NtfyData;
+      if (!isUrl(d.server)) error("Fill in the ntfy server's address, starting with https:// or http://.");
+      if (!/^[-\w]{1,64}$/.test(d.topic.trim())) error("The topic needs 1–64 letters, digits, _ or -.");
+      break;
+    }
+    case "agentmail": {
+      const d = data as AgentMailData;
+      const to = d.to.filter((a) => a.trim());
+      if (!to.length) error("Add an address to send to.");
+      for (const a of to.filter((x) => !isEmail(x))) error(`"${a.trim()}" isn't an email address.`);
+      if (!isEmail(d.inbox)) error("Fill in the AgentMail inbox it's sent from.");
+      if (!d.apiKeySet && !d.apiKey.trim()) error("Paste an AgentMail API key.");
+      break;
+    }
+    case "claude-monitor":
+      if (!isUrl((data as MonitorData).url)) error("Fill in the board's address, such as http://192.168.1.51.");
+      break;
+    case "apprise": {
+      const d = data as AppriseData;
+      if (!isUrl(d.url)) error("Fill in the Apprise API server's address.");
+      if (!d.key.trim() && !d.urls.some((u) => u.trim())) error("Add an Apprise URL, or use a saved configuration.");
+      break;
+    }
+    case "http": {
+      const url = (data as HttpData).url.trim();
+      if (!url || /^https?:\/\/$/.test(url)) error("Fill in the URL to send to.");
+      break;
+    }
+  }
+  if (type !== "source" && !edges.some((e) => e.target === node.id))
+    hint(isTarget(type) ? "Nothing is connected to it, so it gets no notifications." : "Nothing is connected to its input.");
+  if (!isTarget(type) && !edges.some((e) => e.source === node.id))
+    hint(type === "source" ? "Not connected yet, so its notifications are stored but not delivered." : "Its output isn't connected to anything.");
+  return out;
+}

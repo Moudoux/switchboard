@@ -1,4 +1,4 @@
-# Next session (updated 2026-12-15)
+# Next session (updated 2026-12-22)
 
 ## State
 
@@ -87,6 +87,16 @@ The same baseline as CashPulse, Ferrofluid, Tidemark and Driftwatch.
 - **Look:** `email_html` draws a rounded card (tables and inline styles, with dark mode through a `<style>`). Checked in Chrome only, not in real mail apps.
 - **Not verified:** a real send with a real key, and whether a free account can email any address (the docs name no restriction, but no promise either).
 
+### GUI overhaul (2026-12-22, released in 0.6.0)
+
+- **Shared pieces** are in `web/src/ui.tsx`: inline SVG icons, form controls, `ask()` in place of `confirm()`, and `toast()` in place of `alert()`. No new dependencies. `web/src/flow/kinds.ts` has each node type's name, icon and hint for the palette, cards and side panel.
+- **Routing:** a palette to click or drag from, undo and redo, **Tidy up** (`layout.ts`), a **Disconnect** button on a selected connection, and a menu of node types when a connection is let go over the canvas. `problems.ts` shows what's unfinished on each card; the server's validation still decides. "Unsaved" compares with the saved graph, so undoing back to it is clean. **Save and make a token** does both.
+- **The editor stays mounted** once opened, hidden on other pages and under the sign-in page when a session runs out, so unsaved changes survive both.
+- **Notifications:** a source filter, days, the open notification in the address (`?id=`), arrow keys, and live updates that keep what **Load older** added.
+- **React Flow 13:** `fitView`'s `padding` as a number is in pixels, not a fraction.
+- **Verified** in WebKit (a `WKWebView` driven from a Swift script, since Chrome isn't installed on the Mac) against a scratch database, with scripted clicks and drags, in dark, light and phone sizes.
+- **Not verified:** real passkey and single sign-on flows, touch, and other browsers.
+
 ## Next steps, in order
 
 0. **Check 0.2.0 by hand once loopback works:** add a dedupe node and an Apprise target in the GUI, turn on quiet hours, and look at the inspector, the node cards and the history filter in light and dark mode. Run an Apprise API container (`caronc/apprise`) and use **Send a test notification** with an `ntfy://` URL.
@@ -112,7 +122,7 @@ The same baseline as CashPulse, Ferrofluid, Tidemark and Driftwatch.
 - Other target types: exec, MQTT, SMTP (Apprise covers many of these through its server).
 - An Apprise API service in `deploy/compose.yaml`.
 - A secrets store for templates (`{{ secrets.discord_url }}`). Today a Discord webhook URL, which is itself a credential, is stored in the graph JSON and shown in the GUI.
-- Delivery counts on the graph's target nodes. `HttpNode` already draws `data.stats`, but nothing fills it.
+- Delivery counts on the graph's target nodes.
 - Graph version history and rollback in the GUI. Every version is already stored in `graph_versions`.
 - API tokens for scripting the admin API.
 - Integration tests for the API handlers.

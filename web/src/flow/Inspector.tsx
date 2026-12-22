@@ -1,16 +1,19 @@
-// The side panel for the selected node.
+// The side panel for the selected node: what it needs first, then what can stay as it is, folded up.
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   api,
   describe,
+  formatDate,
   formatDuration,
+  isTarget,
+  priorityNames,
   type AgentMailData,
   type AppriseData,
+  type Condition,
   type DedupData,
   type DiscordData,
   type FilterData,
-  type GroupData,
   type HttpData,
   type MonitorData,
   type NodeData,
@@ -22,307 +25,409 @@ import {
   type TargetType,
   type TestOutcome,
 } from "../api";
-import { fields, ops, parseValue, valueText } from "./conditions";
+import {
+  ask,
+  Callout,
+  CopyButton,
+  DurationField,
+  Field,
+  FieldSet,
+  Icon,
+  IconButton,
+  NumberInput,
+  RemoteImage,
+  SecretInput,
+  Section,
+  Segmented,
+  Switch,
+} from "../ui";
+import { fields, needsValue, opsFor, parseValue, valueText, withField } from "./conditions";
+import { kindOf } from "./kinds";
 import { convertPreset, defaultQuietHours, randomTopic } from "./presets";
+import type { Problem } from "./problems";
 
 type Props = {
   id: string;
   type: NodeType;
   data: NodeData;
+  /** The node is in the saved graph, so the server knows it. */
   saved: boolean;
   token?: { prefix: string; createdAt: number };
+  problems: Problem[];
+  sourceNames: string[];
   onChange: (data: NodeData) => void;
   /** Makes the node another kind of node, keeping its id and connections. */
   onReplace: (type: NodeType, data: NodeData) => void;
+  onDuplicate: () => void;
   onDelete: () => void;
-  onTokenCreated: () => void;
+  onClose: () => void;
+  /** Saves the whole graph; false when that didn't work. */
+  onSave: () => Promise<boolean>;
+  onTokenCreated: () => Promise<void>;
 };
 
-export function Inspector(props: Props) {
+const about: Record<NodeType, ReactNode> = {
+  source: "A project that sends notifications. It uses this source's token to send.",
+  filter: (
+    <>
+      Sends a notification out through <Out name="match" /> when it passes, and <Out name="else" /> when it doesn't.
+    </>
+  ),
+  dedup: (
+    <>
+      Sends the first of its kind out through <Out name="new" />, and repeats through <Out name="duplicate" />. Leave{" "}
+      <Out name="duplicate" /> unconnected to drop repeats.
+    </>
+  ),
+  group: "Passes everything on to every target and group it's connected to. A target reached twice still gets a notification once.",
+  discord: "Posts to a Discord channel, coloured by priority, with the link, source and tags.",
+  ntfy: "Sends a push notification to the ntfy app.",
+  agentmail: (
+    <>
+      Sends an email from an inbox at <ExternalLink href="https://www.agentmail.to">AgentMail</ExternalLink>. The title
+      becomes the subject.
+    </>
+  ),
+  "claude-monitor": "Shows the title and body on the Claude Monitor's screen, coloured by priority.",
+  apprise: (
+    <>
+      Sends through an <ExternalLink href="https://github.com/caronc/apprise-api">Apprise API</ExternalLink> server to
+      any service it supports.
+    </>
+  ),
+  http: "Sends an HTTP request that you build from templates.",
+};
+
+function Out({ name }: { name: "match" | "else" | "new" | "duplicate" | "fallback" }) {
+  const kind = name === "match" || name === "new" ? "yes" : name === "fallback" ? "fallback" : "no";
+  return <span className={`out-name out-${kind}`}>{name}</span>;
+}
+
+function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <aside className="inspector">
-      {props.type === "source" && <SourceForm {...props} data={props.data as SourceData} />}
-      {props.type === "filter" && <FilterForm {...props} data={props.data as FilterData} />}
-      {props.type === "dedup" && <DedupForm {...props} data={props.data as DedupData} />}
-      {props.type === "group" && <GroupForm {...props} data={props.data as GroupData} />}
-      {props.type === "http" && <HttpForm {...props} data={props.data as HttpData} />}
-      {props.type === "discord" && <DiscordForm {...props} data={props.data as DiscordData} />}
-      {props.type === "ntfy" && <NtfyForm {...props} data={props.data as NtfyData} />}
-      {props.type === "agentmail" && <AgentMailForm {...props} data={props.data as AgentMailData} />}
-      {props.type === "claude-monitor" && <MonitorForm {...props} data={props.data as MonitorData} />}
-      {props.type === "apprise" && <AppriseForm {...props} data={props.data as AppriseData} />}
-      <div className="inspector-footer">
-        <button className="danger" onClick={props.onDelete}>
-          Delete node
-        </button>
-      </div>
-    </aside>
+    <a href={href} target="_blank" rel="noreferrer">
+      {children}
+    </a>
   );
 }
 
-function Name({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+export function Inspector(props: Props) {
+  const { type, data, problems, onChange } = props;
+  const kind = kindOf(type);
   return (
-    <label className="field">
-      <span>Name</span>
-      <input value={value} onChange={(e) => onChange(e.target.value)} />
-    </label>
+    <aside className={`inspector kind-${type}`} aria-label={`${kind.label} settings`}>
+      <header className="inspector-head">
+        <span className="kind-icon large">
+          <Icon name={kind.icon} size={18} />
+        </span>
+        <h2>{kind.label}</h2>
+        <IconButton icon="close" label="Close (Esc)" onClick={props.onClose} />
+      </header>
+      <div className="inspector-body">
+        <p className="about">{about[type]}</p>
+        {problems.length > 0 && (
+          <Callout kind={problems.some((p) => p.level === "error") ? "warn" : "info"}>
+            {problems.length === 1 ? (
+              problems[0].text
+            ) : (
+              <ul>
+                {problems.map((p, i) => (
+                  <li key={i}>{p.text}</li>
+                ))}
+              </ul>
+            )}
+          </Callout>
+        )}
+        <Field label="Name">
+          <input value={data.name} onChange={(e) => onChange({ ...data, name: e.target.value } as NodeData)} />
+        </Field>
+        {type === "source" && <SourceForm {...props} data={data as SourceData} />}
+        {type === "filter" && <FilterForm {...props} data={data as FilterData} />}
+        {type === "dedup" && <DedupForm {...props} data={data as DedupData} />}
+        {type === "http" && <HttpForm {...props} data={data as HttpData} />}
+        {type === "discord" && <DiscordForm {...props} data={data as DiscordData} />}
+        {type === "ntfy" && <NtfyForm {...props} data={data as NtfyData} />}
+        {type === "agentmail" && <AgentMailForm {...props} data={data as AgentMailData} />}
+        {type === "claude-monitor" && <MonitorForm {...props} data={data as MonitorData} />}
+        {type === "apprise" && <AppriseForm {...props} data={data as AppriseData} />}
+        {isTarget(type) && <TargetSections id={props.id} type={type} data={data as TargetData} onChange={onChange} />}
+      </div>
+      <footer className="inspector-foot">
+        <button type="button" className="ghost" onClick={props.onDuplicate}>
+          <Icon name="copy" /> Duplicate
+        </button>
+        <button type="button" className="ghost danger" onClick={props.onDelete}>
+          <Icon name="trash" /> Delete
+        </button>
+      </footer>
+    </aside>
   );
 }
 
 // ---- Source -------------------------------------------------------------------------------------
 
-function SourceForm({ id, data, saved, token, onChange, onTokenCreated }: Props & { data: SourceData }) {
+function SourceForm({ id, data, saved, token, onChange, onSave, onTokenCreated }: Props & { data: SourceData }) {
   const [newToken, setNewToken] = useState<string>();
   const [error, setError] = useState<string>();
-  const example = `curl -X POST ${location.origin}/api/v1/notify \\
-  -H "Authorization: Bearer ${newToken ?? "$SWITCHBOARD_TOKEN"}" \\
+  const [busy, setBusy] = useState(false);
+  const [format, setFormat] = useState<"json" | "text">("json");
+  const auth = `-H "Authorization: Bearer ${newToken ?? "$SWITCHBOARD_TOKEN"}"`;
+  const example =
+    format === "json"
+      ? `curl ${location.origin}/api/v1/notify \\
+  ${auth} \\
   -H "Content-Type: application/json" \\
-  -d '{"title": "Backup done", "body": "2.1 GB in 4 min", "priority": 3, "tags": ["backup"]}'`;
+  -d '{
+    "title": "Backup done",
+    "body": "2.1 GB in 4 min",
+    "priority": 3,
+    "tags": ["backup"]
+  }'`
+      : `curl ${location.origin}/api/v1/notify \\
+  ${auth} \\
+  -H "Content-Type: text/plain" \\
+  -H "Title: Backup done" \\
+  -H "Priority: 3" \\
+  -H "Tags: backup" \\
+  -d "2.1 GB in 4 min"`;
+
+  async function makeToken() {
+    if (
+      token &&
+      !(await ask({
+        title: "Replace this source's token?",
+        body: "The current token stops working at once. Projects that use it need the new one before they can send again.",
+        action: "Replace token",
+        danger: true,
+      }))
+    )
+      return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      if (!saved && !(await onSave())) {
+        setError("The routing has to be saved first. See what's stopping it above the canvas.");
+        return;
+      }
+      const r = await api<{ token: string }>(`/api/sources/${encodeURIComponent(id)}/token`, { method: "POST" });
+      setNewToken(r.token);
+      onTokenCreated().catch(() => {});
+    } catch (e) {
+      setError(describe(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <>
-      <h2>Source</h2>
-      <p className="muted">Where notifications come in. A project sends to the one endpoint with this source's token.</p>
-      <Name value={data.name} onChange={(name) => onChange({ ...data, name })} />
       <IconField value={data.icon ?? ""} onChange={(icon) => onChange({ ...data, icon })} />
-      <div className="field">
-        <span>Token</span>
-        {token ? (
-          <div className="mono">
-            {token.prefix}… <span className="muted">made {new Date(token.createdAt).toLocaleDateString()}</span>
+      <FieldSet
+        label="Token"
+        help={!token && !saved ? "This saves the routing too, because the server has to know the source first." : undefined}
+      >
+        {newToken ? (
+          <div className="new-token">
+            <strong>Copy this token now. It won't be shown again.</strong>
+            <code>{newToken}</code>
+            <CopyButton text={newToken} label="Copy token" primary />
+          </div>
+        ) : token ? (
+          <div className="token-row">
+            <span>
+              <code>{token.prefix}…</code> <span className="muted">made {formatDate(token.createdAt)}</span>
+            </span>
+            <button type="button" className="small" disabled={busy} onClick={makeToken}>
+              Replace
+            </button>
           </div>
         ) : (
-          <div className="muted">None yet</div>
+          <button type="button" className="primary" disabled={busy} onClick={makeToken}>
+            <Icon name="key" /> {busy ? "Making a token…" : saved ? "Make a token" : "Save and make a token"}
+          </button>
         )}
-        <button
-          disabled={!saved}
-          title={saved ? "" : "Save the graph first"}
-          onClick={async () => {
-            if (token && !confirm("Make a new token? The old one stops working at once.")) return;
-            try {
-              const r = await api<{ token: string }>(`/api/sources/${encodeURIComponent(id)}/token`, { method: "POST" });
-              setNewToken(r.token);
-              setError(undefined);
-              onTokenCreated();
-            } catch (e) {
-              setError(describe(e));
-            }
-          }}
-        >
-          {token ? "Make a new token" : "Make a token"}
-        </button>
-        {!saved && <div className="muted small">Save the graph before making a token.</div>}
-        {error && <div className="error">{error}</div>}
-      </div>
-      {newToken && (
-        <div className="callout">
-          <strong>Copy this token now.</strong> It isn't shown again.
-          <div className="copy-row">
-            <code className="mono break">{newToken}</code>
-            <button onClick={() => navigator.clipboard.writeText(newToken)}>Copy</button>
+        {error && <div className="error-text">{error}</div>}
+      </FieldSet>
+      <FieldSet label="How to send">
+        <div className="code-block">
+          <div className="code-head">
+            <Segmented
+              label="Format"
+              value={format}
+              options={[
+                { value: "json", label: "JSON" },
+                { value: "text", label: "Plain text" },
+              ]}
+              onChange={setFormat}
+            />
+            <CopyButton text={example} />
           </div>
+          <pre>{example}</pre>
         </div>
-      )}
-      <div className="field">
-        <span>Sending a notification</span>
-        <pre className="code small">{example}</pre>
-        <div className="muted small">
-          Only <code>title</code> or <code>body</code> is needed. <code>priority</code> is 1–5 (default 3);{" "}
-          <code>url</code>, <code>icon</code> (an image URL, in place of the source's icon) and <code>data</code> (any
-          JSON object) are optional. Plain text works too: send the body as <code>text/plain</code> with optional{" "}
-          <code>Title</code>, <code>Priority</code>, <code>Tags</code>, <code>Url</code> and <code>Icon</code> headers.
-        </div>
-      </div>
+      </FieldSet>
+      <Section title="All fields">
+        <dl className="definitions">
+          <dt>title, body</dt>
+          <dd>At least one of them.</dd>
+          <dt>priority</dt>
+          <dd>1 (lowest) to 5 (urgent). 3 if left out.</dd>
+          <dt>tags</dt>
+          <dd>A list of words, or separated by commas in plain text.</dd>
+          <dt>url</dt>
+          <dd>A link to open from the notification.</dd>
+          <dt>icon</dt>
+          <dd>An image URL, instead of this source's icon.</dd>
+          <dt>data</dt>
+          <dd>Any JSON object, for filters and templates. JSON only.</dd>
+        </dl>
+        <p className="help">In plain text, everything but the body is a header, such as Title or Priority.</p>
+      </Section>
     </>
   );
 }
 
 function IconField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const [broken, setBroken] = useState(false);
   const url = value.trim();
   return (
-    <label className="field">
-      <span>Icon URL</span>
-      <div className="icon-row">
-        {url && !broken ? (
-          <img className="icon-preview" src={url} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} />
-        ) : (
-          <span className="icon-preview empty" />
-        )}
-        <input
-          className="mono"
-          value={value}
-          placeholder="https://example.com/icon.png"
-          onChange={(e) => {
-            setBroken(false);
-            onChange(e.target.value);
-          }}
-        />
-      </div>
-      <div className={`small ${broken ? "error" : "muted"}`}>
-        {broken
-          ? "This browser can't load that image."
-          : "For notifications that don't send their own icon. Discord and ntfy show it, so it must be reachable from the internet: a PNG or JPEG, square works best."}
-      </div>
-    </label>
+    <Field
+      label="Icon URL (optional)"
+      help="Shown by Discord and ntfy, which must be able to reach it. A square PNG or JPEG works best."
+    >
+      <span className="icon-row">
+        <span className="icon-preview">
+          <Icon name="source" />
+          {url && <RemoteImage key={url} className="kind-image" src={url} />}
+        </span>
+        <input className="mono" value={value} placeholder="https://example.com/icon.png" onChange={(e) => onChange(e.target.value)} />
+      </span>
+    </Field>
   );
 }
 
 // ---- Filter ------------------------------------------------------------------------------------
 
-function FilterForm({ data, onChange }: Props & { data: FilterData }) {
+function FilterForm({ data, sourceNames, onChange }: Props & { data: FilterData }) {
   const set = (patch: Partial<FilterData>) => onChange({ ...data, ...patch });
-  const setCondition = (i: number, patch: Partial<FilterData["conditions"][number]>) =>
-    set({ conditions: data.conditions.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+  const setCondition = (i: number, c: Condition) => set({ conditions: data.conditions.map((x, j) => (j === i ? c : x)) });
   return (
-    <>
-      <h2>Filter</h2>
-      <p className="muted">
-        Sends a notification on through <span className="tag-match">match</span> when it passes, and through{" "}
-        <span className="tag-else">else</span> when it doesn't.
-      </p>
-      <Name value={data.name} onChange={(name) => set({ name })} />
-      <label className="field">
-        <span>Passes when</span>
-        <select value={data.mode} onChange={(e) => set({ mode: e.target.value as FilterData["mode"] })}>
-          <option value="all">all conditions match</option>
-          <option value="any">any condition matches</option>
-        </select>
-      </label>
-      <div className="field">
-        <span>Conditions</span>
-        {data.conditions.map((c, i) => {
-          const needsValue = ops.find((o) => o.op === c.op)?.needsValue ?? true;
-          return (
-            <div className="condition" key={i}>
-              <input
-                list="condition-fields"
-                value={c.field}
-                onChange={(e) => setCondition(i, { field: e.target.value })}
-                title="title, body, priority, tags, source, url, or data.<key>"
-              />
-              <select value={c.op} onChange={(e) => setCondition(i, { op: e.target.value as typeof c.op, value: parseValue(valueText(c.value), e.target.value as typeof c.op) })}>
-                {ops.map((o) => (
-                  <option key={o.op} value={o.op}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-              {needsValue ? (
-                <input value={valueText(c.value)} onChange={(e) => setCondition(i, { value: parseValue(e.target.value, c.op) })} />
-              ) : (
-                <span />
-              )}
-              <button className="icon" title="Remove" onClick={() => set({ conditions: data.conditions.filter((_, j) => j !== i) })}>
-                ×
-              </button>
-            </div>
-          );
-        })}
-        <datalist id="condition-fields">
-          {fields.map((f) => (
-            <option key={f} value={f} />
-          ))}
-          <option value="data." />
-        </datalist>
-        <button onClick={() => set({ conditions: [...data.conditions, { field: "tags", op: "contains", value: "" }] })}>
-          Add condition
-        </button>
-        <div className="muted small">
-          No conditions passes everything. <code>data.printer.bed</code> reads inside the notification's data. Text
-          comparisons ignore case; <code>tags contains x</code> means one of the tags is x.
-        </div>
-      </div>
-    </>
+    <FieldSet label="Conditions" help="Upper and lower case count as the same, except in a regex.">
+      {data.conditions.length > 1 && (
+        <Segmented
+          label="Passes when"
+          value={data.mode}
+          options={[
+            { value: "all", label: "All must match" },
+            { value: "any", label: "Any can match" },
+          ]}
+          onChange={(mode) => set({ mode })}
+        />
+      )}
+      {data.conditions.length === 0 && <p className="placeholder">No conditions, so everything passes.</p>}
+      {data.conditions.map((c, i) => (
+        <ConditionRow
+          key={i}
+          condition={c}
+          sourceNames={sourceNames}
+          onChange={(next) => setCondition(i, next)}
+          onRemove={() => set({ conditions: data.conditions.filter((_, j) => j !== i) })}
+        />
+      ))}
+      <button
+        type="button"
+        className="small add"
+        onClick={() => set({ conditions: [...data.conditions, { field: "tags", op: "contains", value: "" }] })}
+      >
+        <Icon name="plus" size={14} /> Add condition
+      </button>
+    </FieldSet>
   );
 }
 
-// ---- HTTP target -------------------------------------------------------------------------------
-
-function HttpForm({ data, onChange, onReplace }: Props & { data: HttpData }) {
-  const set = (patch: Partial<HttpData>) => onChange({ ...data, ...patch });
-  const converted = convertPreset(data);
-  const kind = ({ discord: "Discord", ntfy: "ntfy", "claude-monitor": "Claude Monitor" } as Record<string, string>)[converted?.type ?? ""];
+function ConditionRow({ condition: c, sourceNames, onChange, onRemove }: {
+  condition: Condition;
+  sourceNames: string[];
+  onChange: (c: Condition) => void;
+  onRemove: () => void;
+}) {
+  const inData = !fields.some((f) => f.value === c.field);
+  const value = valueText(c.value);
   return (
-    <>
-      <h2>HTTP target</h2>
-      {converted && kind && (
-        <div className="callout">
-          This was made from the old {kind} template. A <strong>{kind} target</strong> does the same with simple
-          settings, and shows icons.
-          <div className="copy-row">
-            <button className="primary" onClick={() => onReplace(converted.type, converted.data)}>
-              Convert to a {kind} target
-            </button>
-          </div>
-          <div className="muted small">
-            Keeps the name, connections, retries and quiet hours, and the {kind === "ntfy" ? "server, topic and token" : kind === "Discord" ? "webhook URL" : "address"}.
-            Changes to the template are not carried over.
-          </div>
-        </div>
+    <div className="condition">
+      <div className="condition-row">
+        <select aria-label="Field" value={inData ? "data." : c.field} onChange={(e) => onChange(withField(c, e.target.value))}>
+          {fields.map((f) => (
+            <option key={f.value} value={f.value}>
+              {f.label}
+            </option>
+          ))}
+          <option value="data.">Data field</option>
+        </select>
+        <select
+          aria-label="Comparison"
+          value={c.op}
+          onChange={(e) => {
+            const op = e.target.value as Condition["op"];
+            onChange({ ...c, op, value: parseValue(value, op) });
+          }}
+        >
+          {opsFor(c).map((o) => (
+            <option key={o.op} value={o.op}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+        <IconButton icon="close" label="Remove condition" onClick={onRemove} />
+      </div>
+      {inData && (
+        <label className="prefixed">
+          <span>data.</span>
+          <input
+            className="mono"
+            aria-label="Path in the notification's data"
+            value={c.field.replace(/^data\./, "")}
+            placeholder="printer.bed"
+            spellCheck={false}
+            onChange={(e) => onChange({ ...c, field: `data.${e.target.value.trim()}` })}
+          />
+        </label>
       )}
-      <p className="muted">
-        Sends each notification as a request. The URL, header values and body are templates. If it gives up, the
-        notification goes on through <span className="tag-fallback">fallback</span>.
-      </p>
-      <Name value={data.name} onChange={(name) => set({ name })} />
-      <div className="row">
-        <label className="field" style={{ flex: "0 0 7rem" }}>
-          <span>Method</span>
-          <select value={data.method} onChange={(e) => set({ method: e.target.value })}>
-            {["POST", "PUT", "PATCH", "GET", "DELETE"].map((m) => (
-              <option key={m}>{m}</option>
-            ))}
+      {needsValue(c.op) &&
+        (c.field === "priority" && (value in priorityNames || value === "") ? (
+          <select aria-label="Value" value={value} onChange={(e) => onChange({ ...c, value: Number(e.target.value) })}>
+            {value === "" && <option value="">Pick a priority</option>}
+            <PriorityOptions />
           </select>
-        </label>
-        <label className="field" style={{ flex: 1 }}>
-          <span>URL</span>
-          <input className="mono" value={data.url} onChange={(e) => set({ url: e.target.value })} />
-        </label>
-      </div>
-      <div className="field">
-        <span>Headers</span>
-        {data.headers.map((h, i) => (
-          <div className="header-row" key={i}>
+        ) : (
+          <>
             <input
-              className="mono"
-              placeholder="Name"
-              value={h.name}
-              onChange={(e) => set({ headers: data.headers.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })}
+              aria-label="Value"
+              className={c.op === "matches" ? "mono" : ""}
+              list={c.field === "source" ? "source-names" : undefined}
+              value={value}
+              placeholder={
+                c.field === "tags" ? "one tag, such as backup" : c.op === "matches" ? "^backup .* failed$" : c.field === "source" ? "a source's name" : "value"
+              }
+              onChange={(e) => onChange({ ...c, value: parseValue(e.target.value, c.op) })}
             />
-            <input
-              className="mono"
-              placeholder="Value"
-              value={h.value}
-              onChange={(e) => set({ headers: data.headers.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)) })}
-            />
-            <button className="icon" title="Remove" onClick={() => set({ headers: data.headers.filter((_, j) => j !== i) })}>
-              ×
-            </button>
-          </div>
+            {c.field === "source" && (
+              <datalist id="source-names">
+                {[...new Set(sourceNames)].map((n) => (
+                  <option key={n} value={n} />
+                ))}
+              </datalist>
+            )}
+          </>
         ))}
-        <button onClick={() => set({ headers: [...data.headers, { name: "", value: "" }] })}>Add header</button>
-      </div>
-      <label className="field">
-        <span>Body template</span>
-        <textarea className="mono" rows={10} spellCheck={false} value={data.body} onChange={(e) => set({ body: e.target.value })} />
-        <details className="muted small">
-          <summary>Template help</summary>
-          <p>
-            Jinja syntax. The notification is <code>n</code>: <code>n.title</code>, <code>n.body</code>,{" "}
-            <code>n.text</code> (body, or the title if there's none), <code>n.priority</code>, <code>n.tags</code>,{" "}
-            <code>n.url</code>, <code>n.icon</code>, <code>n.data.…</code>, <code>n.source.name</code>,{" "}
-            <code>n.receivedAt</code>, <code>n.id</code>.
-          </p>
-          <p>
-            Use <code>{"{{ n.title|tojson }}"}</code> to put text into JSON safely, and{" "}
-            <code>{"{{ n|tojson }}"}</code> for everything. A JSON body is sent as <code>application/json</code> unless
-            a Content-Type header says otherwise.
-          </p>
-        </details>
-      </label>
-      <TargetCommon type="http" data={data} onChange={onChange} />
-    </>
+    </div>
   );
+}
+
+function PriorityOptions() {
+  return [5, 4, 3, 2, 1].map((p) => (
+    <option key={p} value={p}>
+      {p} · {priorityNames[p]}
+    </option>
+  ));
 }
 
 // ---- Dedupe ------------------------------------------------------------------------------------
@@ -331,44 +436,23 @@ function DedupForm({ data, onChange }: Props & { data: DedupData }) {
   const set = (patch: Partial<DedupData>) => onChange({ ...data, ...patch });
   return (
     <>
-      <h2>Dedupe</h2>
-      <p className="muted">
-        Sends a notification on through <span className="tag-match">new</span> the first time its key is seen, and
-        through <span className="tag-else">duplicate</span> while the same key passed less than the window ago. Leave{" "}
-        <span className="tag-else">duplicate</span> unconnected to drop repeats.
-      </p>
-      <Name value={data.name} onChange={(name) => set({ name })} />
-      <label className="field">
-        <span>Key template</span>
-        <input className="mono" value={data.key} onChange={(e) => set({ key: e.target.value })} />
-        <div className="muted small">
-          Notifications with the same key are duplicates. The default is the source, title and body; use{" "}
-          <code>{"{{ n.source.id }}|{{ n.data.job }}"}</code> to group by something in the data.
-        </div>
-      </label>
-      <div className="grid-2">
-        <Num label="Window (min)" value={Math.max(1, Math.round(data.windowSecs / 60))} min={1} onChange={(v) => set({ windowSecs: v * 60 })} />
-      </div>
-      <p className="muted small">
-        A repeat is let through again once {formatDuration(data.windowSecs)} have passed since the last one that went
-        through. "Send again" in the history ignores dedupe.
-      </p>
-    </>
-  );
-}
-
-// ---- Group -------------------------------------------------------------------------------------
-
-function GroupForm({ data, onChange }: Props & { data: GroupData }) {
-  return (
-    <>
-      <h2>Group</h2>
-      <p className="muted">
-        Sends everything that reaches it on to every target and group it connects to, so sources and filters need one
-        edge to reach them all. A target's <span className="tag-fallback">fallback</span> can lead to a group too. A
-        notification reaching the same target by two paths is still delivered to it once.
-      </p>
-      <Name value={data.name} onChange={(name) => onChange({ ...data, name })} />
+      <DurationField
+        label="Let the same one through once every"
+        value={data.windowSecs}
+        onChange={(windowSecs) => set({ windowSecs })}
+      />
+      <Field
+        label="What counts as the same"
+        help={
+          <>
+            Notifications that give the same text here are repeats. As it starts out, that's the same source, title and
+            body. To go by something in the data, use <code>{"{{ n.source.id }}|{{ n.data.job }}"}</code>.
+          </>
+        }
+      >
+        <textarea className="mono" rows={3} spellCheck={false} value={data.key} onChange={(e) => set({ key: e.target.value })} />
+      </Field>
+      <TemplateHelp />
     </>
   );
 }
@@ -379,42 +463,27 @@ function DiscordForm({ data, onChange }: Props & { data: DiscordData }) {
   const set = (patch: Partial<DiscordData>) => onChange({ ...data, ...patch });
   return (
     <>
-      <h2>Discord target</h2>
-      <p className="muted">
-        Posts each notification to a channel as an embed coloured by priority, with the body, link, source and tags.
-        If it gives up, the notification goes on through <span className="tag-fallback">fallback</span>.
-      </p>
-      <Name value={data.name} onChange={(name) => set({ name })} />
-      <label className="field">
-        <span>Webhook URL</span>
-        <input
-          className="mono"
-          type="password"
-          autoComplete="off"
-          value={data.webhookUrl}
-          placeholder="https://discord.com/api/webhooks/…"
-          onChange={(e) => set({ webhookUrl: e.target.value })}
-        />
-        <div className="muted small">
-          In Discord: the channel's settings → Integrations → Webhooks → New Webhook → Copy Webhook URL. Anyone with it
-          can post to the channel.
-        </div>
-      </label>
-      <div className="grid-2">
-        <label className="field">
-          <span>Post as</span>
-          <input value={data.username} placeholder="the webhook's name" onChange={(e) => set({ username: e.target.value })} />
-        </label>
-        <label className="field">
-          <span>Icon</span>
-          <select value={data.icon} onChange={(e) => set({ icon: e.target.value as DiscordData["icon"] })}>
-            <option value="avatar">as the avatar</option>
-            <option value="thumbnail">in the embed</option>
-            <option value="none">not shown</option>
+      <Field
+        label="Webhook URL"
+        help="In Discord, open the channel's settings, then Integrations → Webhooks → New Webhook → Copy Webhook URL. Anyone who has it can post to the channel."
+      >
+        <SecretInput value={data.webhookUrl} placeholder="https://discord.com/api/webhooks/…" onChange={(webhookUrl) => set({ webhookUrl })} />
+      </Field>
+      <div className="columns">
+        <Field label="Mention someone">
+          <select
+            value={data.mentionPriority ?? ""}
+            onChange={(e) => set({ mentionPriority: e.target.value ? Number(e.target.value) : null })}
+          >
+            <option value="5">When urgent (5)</option>
+            <option value="4">When high or urgent (4–5)</option>
+            {data.mentionPriority === 3 && <option value="3">From normal (3–5)</option>}
+            {data.mentionPriority === 2 && <option value="2">From low (2–5)</option>}
+            <option value="1">Every time</option>
+            <option value="">Never</option>
           </select>
-        </label>
-        <label className="field">
-          <span>Mention</span>
+        </Field>
+        <Field label="Who">
           <input
             className="mono"
             value={data.mention}
@@ -422,25 +491,26 @@ function DiscordForm({ data, onChange }: Props & { data: DiscordData }) {
             disabled={data.mentionPriority === null}
             onChange={(e) => set({ mention: e.target.value })}
           />
-        </label>
-        <label className="field">
-          <span>Mention from</span>
-          <select
-            value={data.mentionPriority ?? ""}
-            onChange={(e) => set({ mentionPriority: e.target.value ? Number(e.target.value) : null })}
-          >
-            <option value="5">priority 5</option>
-            <option value="4">priority 4 and 5</option>
-            <option value="1">every notification</option>
-            <option value="">never</option>
+        </Field>
+      </div>
+      {data.mentionPriority !== null && (
+        <p className="help">
+          <code>@here</code>, <code>@everyone</code>, a role as <code>{"<@&role id>"}</code> or a person as{" "}
+          <code>{"<@user id>"}</code>.
+        </p>
+      )}
+      <div className="columns">
+        <Field label="Post as">
+          <input value={data.username} placeholder="the webhook's name" onChange={(e) => set({ username: e.target.value })} />
+        </Field>
+        <Field label="Show the icon">
+          <select value={data.icon} onChange={(e) => set({ icon: e.target.value as DiscordData["icon"] })}>
+            <option value="avatar">As the avatar</option>
+            <option value="thumbnail">In the message</option>
+            <option value="none">Don't show it</option>
           </select>
-        </label>
+        </Field>
       </div>
-      <div className="muted small">
-        <code>@here</code>, <code>@everyone</code>, a role as <code>{"<@&role id>"}</code> or a person as{" "}
-        <code>{"<@user id>"}</code>. The icon is the notification's own, or its source's.
-      </div>
-      <TargetCommon type="discord" data={data} onChange={onChange} />
     </>
   );
 }
@@ -449,128 +519,96 @@ function DiscordForm({ data, onChange }: Props & { data: DiscordData }) {
 
 function NtfyForm({ data, onChange }: Props & { data: NtfyData }) {
   const set = (patch: Partial<NtfyData>) => onChange({ ...data, ...patch });
-  const server = data.server.trim().replace(/\/+$/, "");
+  const address = `${data.server.trim().replace(/\/+$/, "")}/${data.topic.trim()}`;
   return (
     <>
-      <h2>ntfy target</h2>
-      <p className="muted">
-        Pushes each notification to the ntfy app. Priorities 1–5 mean the same in ntfy; the link opens on a tap, and the
-        icon is shown on Android. If it gives up, the notification goes on through{" "}
-        <span className="tag-fallback">fallback</span>.
-      </p>
-      <Name value={data.name} onChange={(name) => set({ name })} />
-      <label className="field">
-        <span>Server</span>
+      <Field label="Server">
         <input className="mono" value={data.server} placeholder="https://ntfy.sh" onChange={(e) => set({ server: e.target.value })} />
-      </label>
-      <label className="field">
-        <span>Topic</span>
-        <div className="copy-row">
-          <input className="mono" value={data.topic} onChange={(e) => set({ topic: e.target.value })} />
-          <button title="A new random topic" onClick={() => set({ topic: randomTopic() })}>
-            New
-          </button>
-        </div>
-        <div className="muted small">
-          Subscribe to <code className="break">{server}/{data.topic}</code> in the app. On ntfy.sh anyone who knows a
-          topic's name can read it, so keep it unguessable or reserve it.
-        </div>
-      </label>
-      <label className="field">
-        <span>Access token</span>
-        <input
-          className="mono"
-          type="password"
-          autoComplete="off"
-          value={data.token}
-          placeholder="none"
-          onChange={(e) => set({ token: e.target.value })}
-        />
-        <div className="muted small">
-          A <code>tk_…</code> token, for a reserved topic or a server with access control.
-        </div>
-      </label>
-      <label className="check">
-        <input type="checkbox" checked={data.tags} onChange={(e) => set({ tags: e.target.checked })} />
-        Send the tags (emoji names such as <code>warning</code> show as emoji)
-      </label>
-      <label className="check">
-        <input type="checkbox" checked={data.markdown} onChange={(e) => set({ markdown: e.target.checked })} />
-        The body is Markdown
-      </label>
-      <TargetCommon type="ntfy" data={data} onChange={onChange} />
+      </Field>
+      <Field label="Topic" help="On ntfy.sh, anyone who knows a topic's name can read it, so keep it hard to guess.">
+        <span className="input-with-button">
+          <input className="mono" value={data.topic} spellCheck={false} onChange={(e) => set({ topic: e.target.value })} />
+          <IconButton icon="refresh" label="New random topic" onClick={() => set({ topic: randomTopic() })} />
+        </span>
+      </Field>
+      <div className="copy-line">
+        <span>
+          Subscribe in the app to
+          <code>{address}</code>
+        </span>
+        <CopyButton text={address} />
+      </div>
+      <Field label="Access token (optional)" help="For a reserved topic, or a server that needs signing in.">
+        <SecretInput value={data.token} placeholder="tk_…" onChange={(token) => set({ token })} />
+      </Field>
+      <Switch
+        checked={data.tags}
+        onChange={(tags) => set({ tags })}
+        label="Send the tags"
+        help="Tags that are emoji names, such as warning, show as emoji."
+      />
+      <Switch checked={data.markdown} onChange={(markdown) => set({ markdown })} label="Show the body as Markdown" />
     </>
   );
 }
 
 // ---- Email target, through AgentMail ------------------------------------------------------------
 
-function AgentMailForm({ id, data, onChange }: Props & { data: AgentMailData }) {
+function AgentMailForm({ data, onChange }: Props & { data: AgentMailData }) {
   const set = (patch: Partial<AgentMailData>) => onChange({ ...data, ...patch });
   return (
     <>
-      <h2>Email target</h2>
-      <p className="muted">
-        Emails each notification to any address, from an inbox at <a href="https://www.agentmail.to" target="_blank" rel="noreferrer">AgentMail</a>.
-        The title is the subject; the body, link, source, priority and tags are in the message. If it gives up, the
-        notification goes on through <span className="tag-fallback">fallback</span>.
-      </p>
-      <Name value={data.name} onChange={(name) => set({ name })} />
-      <div className="field">
-        <span>Send to</span>
+      <FieldSet
+        label="Send to"
+        help={data.to.length > 1 ? "They get the same email and see each other's addresses. Use one target each to keep them apart." : undefined}
+      >
         {data.to.map((address, i) => (
-          <div className="header-row" style={{ gridTemplateColumns: "1fr auto" }} key={i}>
+          <div className="list-row" key={i}>
             <input
-              className="mono"
               type="email"
+              aria-label={`Address ${i + 1}`}
               placeholder="you@example.com"
               value={address}
               onChange={(e) => set({ to: data.to.map((x, j) => (j === i ? e.target.value : x)) })}
             />
-            <button className="icon" title="Remove" onClick={() => set({ to: data.to.filter((_, j) => j !== i) })}>
-              ×
-            </button>
+            {data.to.length > 1 && (
+              <IconButton icon="close" label="Remove address" onClick={() => set({ to: data.to.filter((_, j) => j !== i) })} />
+            )}
           </div>
         ))}
-        <button onClick={() => set({ to: [...data.to, ""] })}>Add address</button>
-        <div className="muted small">
-          They all get the same email and see each other's addresses. Use a target each to keep them apart.
-        </div>
-      </div>
-      <label className="field">
-        <span>Send from</span>
+        <button type="button" className="small add" onClick={() => set({ to: [...data.to, ""] })}>
+          <Icon name="plus" size={14} /> Add address
+        </button>
+      </FieldSet>
+      <Field label="Send from" help="The address of an inbox in your AgentMail account.">
         <input
-          className="mono"
           type="email"
           value={data.inbox}
-          placeholder="your-inbox@agentmail.to"
+          placeholder={`your-inbox@agentmail.${data.region === "eu" ? "eu" : "to"}`}
           onChange={(e) => set({ inbox: e.target.value })}
         />
-        <div className="muted small">The address of an inbox in your AgentMail account.</div>
-      </label>
-      <label className="field">
-        <span>API key</span>
-        <input
-          className="mono"
-          type="password"
-          autoComplete="off"
+      </Field>
+      <Field
+        label="API key"
+        help={
+          <>
+            Make one in the <ExternalLink href="https://console.agentmail.to">AgentMail console</ExternalLink>. It only
+            needs the <code>message_send</code> permission. It isn't shown again after saving.
+          </>
+        }
+      >
+        <SecretInput
           value={data.apiKey}
-          placeholder={data.apiKeySet ? "saved; type a new one to replace it" : "am_…"}
-          onChange={(e) => set({ apiKey: e.target.value })}
+          placeholder={data.apiKeySet ? "Saved. Type a new one to replace it" : "am_…"}
+          onChange={(apiKey) => set({ apiKey })}
         />
-        <div className="muted small">
-          From <code>console.agentmail.to</code>. The <code>message_send</code> permission is all it needs. It isn't
-          shown again after saving.
-        </div>
-      </label>
-      <label className="field">
-        <span>Region</span>
+      </Field>
+      <Field label="Region">
         <select value={data.region} onChange={(e) => set({ region: e.target.value as AgentMailData["region"] })}>
           <option value="us">US (agentmail.to)</option>
           <option value="eu">EU (agentmail.eu)</option>
         </select>
-      </label>
-      <TargetCommon id={id} type="agentmail" data={data} onChange={onChange} />
+      </Field>
     </>
   );
 }
@@ -581,34 +619,26 @@ function MonitorForm({ data, onChange }: Props & { data: MonitorData }) {
   const set = (patch: Partial<MonitorData>) => onChange({ ...data, ...patch });
   return (
     <>
-      <h2>Claude Monitor target</h2>
-      <p className="muted">
-        Shows each notification on the Claude Monitor's screen: the title in a colour by priority, then the body. It
-        can't show icons. If it gives up, the notification goes on through{" "}
-        <span className="tag-fallback">fallback</span>.
-      </p>
-      <Name value={data.name} onChange={(name) => set({ name })} />
-      <label className="field">
-        <span>Board address</span>
+      <Field
+        label="Board address"
+        help={
+          <>
+            Use the IP address at the bottom of its screen. Names ending in <code>.local</code> don't work from a
+            container.
+          </>
+        }
+      >
         <input className="mono" value={data.url} placeholder="http://192.168.1.51" onChange={(e) => set({ url: e.target.value })} />
-        <div className="muted small">
-          The IP address shown at the bottom of its screen. Containers can't resolve <code>.local</code> names.
-        </div>
-      </label>
-      <label className="field">
-        <span>Text size</span>
+      </Field>
+      <Field label="Text size">
         <select value={data.textSize} onChange={(e) => set({ textSize: Number(e.target.value) })}>
-          <option value="1">small</option>
-          <option value="2">normal</option>
-          <option value="3">large</option>
-          <option value="4">huge</option>
+          <option value="1">Small</option>
+          <option value="2">Normal</option>
+          <option value="3">Large</option>
+          <option value="4">Huge</option>
         </select>
-      </label>
-      <label className="check">
-        <input type="checkbox" checked={data.showSource} onChange={(e) => set({ showSource: e.target.checked })} />
-        Show the source under the body
-      </label>
-      <TargetCommon type="claude-monitor" data={data} onChange={onChange} />
+      </Field>
+      <Switch checked={data.showSource} onChange={(showSource) => set({ showSource })} label="Show the source under the body" />
     </>
   );
 }
@@ -620,273 +650,370 @@ function AppriseForm({ data, onChange }: Props & { data: AppriseData }) {
   const stateful = data.key.trim() !== "" || data.urls.length === 0;
   return (
     <>
-      <h2>Apprise target</h2>
-      <p className="muted">
-        Sends through an{" "}
-        <a href="https://github.com/caronc/apprise-api" target="_blank" rel="noreferrer">
-          Apprise API
-        </a>{" "}
-        server to any service Apprise supports. Priority 4 is sent as a warning and 5 as a failure; the rest as info.
-        If it gives up, the notification goes on through <span className="tag-fallback">fallback</span>.
-      </p>
-      <Name value={data.name} onChange={(name) => set({ name })} />
-      <label className="field">
-        <span>Apprise API server</span>
+      <Field label="Apprise API server">
         <input className="mono" value={data.url} onChange={(e) => set({ url: e.target.value })} placeholder="http://apprise:8000" />
-      </label>
-      <label className="field">
-        <span>Send to</span>
-        <select
+      </Field>
+      <FieldSet label="Send to">
+        <Segmented
+          label="Send to"
           value={stateful ? "key" : "urls"}
-          onChange={(e) => (e.target.value === "key" ? set({ urls: [], key: data.key || "apprise" }) : set({ urls: [""], key: "", tag: "" }))}
-        >
-          <option value="urls">Apprise URLs listed here</option>
-          <option value="key">A configuration saved on the server</option>
-        </select>
-      </label>
+          options={[
+            { value: "urls", label: "URLs listed here" },
+            { value: "key", label: "Saved configuration" },
+          ]}
+          onChange={(v) => (v === "key" ? set({ urls: [], key: data.key || "apprise" }) : set({ urls: [""], key: "", tag: "" }))}
+        />
+      </FieldSet>
       {stateful ? (
-        <div className="row">
-          <label className="field" style={{ flex: 1 }}>
-            <span>Configuration key</span>
-            <input className="mono" value={data.key} onChange={(e) => set({ key: e.target.value })} />
-          </label>
-          <label className="field" style={{ flex: 1 }}>
-            <span>Tag</span>
-            <input className="mono" value={data.tag} placeholder="untagged URLs" onChange={(e) => set({ tag: e.target.value })} />
-          </label>
-        </div>
+        <>
+          <div className="columns">
+            <Field label="Configuration key">
+              <input className="mono" value={data.key} onChange={(e) => set({ key: e.target.value })} />
+            </Field>
+            <Field label="Tag (optional)">
+              <input className="mono" value={data.tag} placeholder="untagged URLs" onChange={(e) => set({ tag: e.target.value })} />
+            </Field>
+          </div>
+          <p className="help">
+            Put a comma between tags for either of them, or a space for both. <code>all</code> notifies every URL in the
+            configuration.
+          </p>
+        </>
       ) : (
-        <div className="field">
-          <span>Apprise URLs</span>
+        <FieldSet
+          label="Apprise URLs"
+          help={
+            <>
+              One for each service, such as <code>tgram://bottoken/chatid</code>. A retry notifies all of them again, so
+              give a service its own target if repeats matter.
+            </>
+          }
+        >
           {data.urls.map((u, i) => (
-            <div className="header-row" key={i}>
+            <div className="list-row" key={i}>
               <input
                 className="mono"
+                aria-label={`Apprise URL ${i + 1}`}
                 placeholder="tgram://bottoken/chatid"
                 value={u}
                 onChange={(e) => set({ urls: data.urls.map((x, j) => (j === i ? e.target.value : x)) })}
               />
-              <button className="icon" title="Remove" onClick={() => set({ urls: data.urls.filter((_, j) => j !== i) })}>
-                ×
-              </button>
+              {data.urls.length > 1 && (
+                <IconButton icon="close" label="Remove URL" onClick={() => set({ urls: data.urls.filter((_, j) => j !== i) })} />
+              )}
             </div>
           ))}
-          <button onClick={() => set({ urls: [...data.urls, ""] })}>Add URL</button>
-          <div className="muted small">
-            One URL per service, such as <code>ntfy://topic</code> or <code>mailto://user:pass@example.com</code>. A
-            retry notifies every URL again, so give a service its own target if duplicates matter.
-          </div>
-        </div>
+          <button type="button" className="small add" onClick={() => set({ urls: [...data.urls, ""] })}>
+            <Icon name="plus" size={14} /> Add URL
+          </button>
+        </FieldSet>
       )}
-      {stateful && (
-        <div className="muted small">
-          A comma between tags means or, a space means and; <code>all</code> notifies every URL in the configuration.
-        </div>
-      )}
-      <label className="field">
-        <span>Title template</span>
-        <input className="mono" value={data.title} onChange={(e) => set({ title: e.target.value })} />
-      </label>
-      <label className="field">
-        <span>Body template</span>
-        <textarea className="mono" rows={4} spellCheck={false} value={data.body} onChange={(e) => set({ body: e.target.value })} />
-      </label>
-      <label className="field">
-        <span>Format</span>
-        <select value={data.format} onChange={(e) => set({ format: e.target.value as AppriseData["format"] })}>
-          <option value="text">Text</option>
-          <option value="markdown">Markdown</option>
-          <option value="html">HTML</option>
-        </select>
-      </label>
-      <div className="field">
-        <span>Headers</span>
-        {data.headers.map((h, i) => (
-          <div className="header-row" key={i}>
-            <input
-              className="mono"
-              placeholder="Name"
-              value={h.name}
-              onChange={(e) => set({ headers: data.headers.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })}
-            />
-            <input
-              className="mono"
-              placeholder="Value"
-              value={h.value}
-              onChange={(e) => set({ headers: data.headers.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)) })}
-            />
-            <button className="icon" title="Remove" onClick={() => set({ headers: data.headers.filter((_, j) => j !== i) })}>
-              ×
-            </button>
-          </div>
-        ))}
-        <button onClick={() => set({ headers: [...data.headers, { name: "", value: "" }] })}>Add header</button>
-        <div className="muted small">Only needed when the Apprise server sits behind a proxy that wants a login.</div>
-      </div>
-      <TargetCommon type="apprise" data={data} onChange={onChange} />
+      <Section title="Message" summary={{ text: "Plain text", markdown: "Markdown", html: "HTML" }[data.format]}>
+        <Field label="Title">
+          <input className="mono" value={data.title} onChange={(e) => set({ title: e.target.value })} />
+        </Field>
+        <Field label="Body">
+          <textarea className="mono" rows={4} spellCheck={false} value={data.body} onChange={(e) => set({ body: e.target.value })} />
+        </Field>
+        <Field label="Format">
+          <select value={data.format} onChange={(e) => set({ format: e.target.value as AppriseData["format"] })}>
+            <option value="text">Plain text</option>
+            <option value="markdown">Markdown</option>
+            <option value="html">HTML</option>
+          </select>
+        </Field>
+        <p className="help">Priority 4 is sent as a warning, 5 as a failure, and the rest as info.</p>
+        <TemplateHelp />
+      </Section>
+      <Section title="Headers" summary={data.headers.length || "None"}>
+        <Headers headers={data.headers} onChange={(headers) => set({ headers })} />
+        <p className="help">Only needed when the Apprise server is behind a proxy that wants a login.</p>
+      </Section>
     </>
   );
 }
 
-// ---- What every target has: retries, quiet hours and a test --------------------------------------
+// ---- HTTP target -------------------------------------------------------------------------------
 
-function TargetCommon({ id, type, data, onChange }: { /** For a test with the saved API key. */ id?: string; type: TargetType; data: TargetData; onChange: (d: TargetData) => void }) {
-  const set = (patch: Partial<TargetData>) => onChange({ ...data, ...patch } as TargetData);
-  const setRetry = (patch: Partial<TargetData["retry"]>) => set({ retry: { ...data.retry, ...patch } });
-  const quiet = data.quietHours ?? defaultQuietHours();
-  const setQuiet = (patch: Partial<QuietHours>) => set({ quietHours: { ...quiet, ...patch } });
-  const [test, setTest] = useState<TestOutcome | { failed: string }>();
-  const [testing, setTesting] = useState(false);
-  const [testIcon, setTestIcon] = useState("");
-  const showsIcons = type === "discord" || type === "ntfy" || type === "http";
+function HttpForm({ data, onChange, onReplace }: Props & { data: HttpData }) {
+  const set = (patch: Partial<HttpData>) => onChange({ ...data, ...patch });
+  const converted = convertPreset(data);
+  const kind = converted && kindOf(converted.type).label;
   return (
     <>
-      <h3>Retries</h3>
-      <div className="grid-2">
-        <Num label="Attempts in total" value={data.retry.maxAttempts} min={1} onChange={(v) => setRetry({ maxAttempts: v })} />
-        <Num label="Timeout (s)" value={data.timeoutSecs} min={1} onChange={(v) => set({ timeoutSecs: v })} />
-        <Num label="First wait (s)" value={data.retry.initialBackoffSecs} min={0} onChange={(v) => setRetry({ initialBackoffSecs: v })} />
-        <Num label="Longest wait (s)" value={data.retry.maxBackoffSecs} min={1} onChange={(v) => setRetry({ maxBackoffSecs: v })} />
-        <Num label="Give up after (min)" value={Math.round(data.retry.giveUpAfterSecs / 60)} min={1} onChange={(v) => setRetry({ giveUpAfterSecs: v * 60 })} />
+      {converted && (
+        <Callout>
+          This was made from the old {kind} template. A {kind} target does the same with simpler settings.
+          <p className="help">
+            Its name, connections, retries, quiet hours and{" "}
+            {converted.type === "ntfy" ? "server, topic and token" : converted.type === "discord" ? "webhook URL" : "address"} are
+            kept. Changes you made to the template aren't.
+          </p>
+          <div className="callout-actions">
+            <button type="button" className="small primary" onClick={() => onReplace(converted.type, converted.data)}>
+              Convert to {kind}
+            </button>
+          </div>
+        </Callout>
+      )}
+      <div className="columns method-url">
+        <Field label="Method">
+          <select value={data.method} onChange={(e) => set({ method: e.target.value })}>
+            {["POST", "PUT", "PATCH", "GET", "DELETE"].map((m) => (
+              <option key={m}>{m}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="URL">
+          <input className="mono" value={data.url} spellCheck={false} onChange={(e) => set({ url: e.target.value })} />
+        </Field>
       </div>
-      <p className="muted small">
-        The wait doubles after each failure, up to the longest wait, and honours a Retry-After header. Network errors,
-        timeouts, 408, 429 and 5xx are retried
-        {type === "apprise" ? ", and so is Apprise's 424" : type === "agentmail" ? ", and so is AgentMail's 409" : ""}; other 4xx answers
-        give up at once.
+      <FieldSet label="Headers">
+        <Headers headers={data.headers} onChange={(headers) => set({ headers })} />
+      </FieldSet>
+      <Field label="Body" help="Valid JSON is sent as application/json, unless a Content-Type header says otherwise.">
+        <textarea className="mono" rows={8} spellCheck={false} value={data.body} onChange={(e) => set({ body: e.target.value })} />
+      </Field>
+      <TemplateHelp />
+    </>
+  );
+}
+
+function Headers({ headers, onChange }: { headers: HttpData["headers"]; onChange: (h: HttpData["headers"]) => void }) {
+  const change = (i: number, patch: Partial<HttpData["headers"][number]>) => onChange(headers.map((h, j) => (j === i ? { ...h, ...patch } : h)));
+  return (
+    <>
+      {headers.map((h, i) => (
+        <div className="list-row" key={i}>
+          <input className="mono" aria-label="Header name" placeholder="Name" value={h.name} onChange={(e) => change(i, { name: e.target.value })} />
+          <input className="mono" aria-label="Header value" placeholder="Value" value={h.value} onChange={(e) => change(i, { value: e.target.value })} />
+          <IconButton icon="close" label="Remove header" onClick={() => onChange(headers.filter((_, j) => j !== i))} />
+        </div>
+      ))}
+      <button type="button" className="small add" onClick={() => onChange([...headers, { name: "", value: "" }])}>
+        <Icon name="plus" size={14} /> Add header
+      </button>
+    </>
+  );
+}
+
+function TemplateHelp() {
+  const variables: [string, string][] = [
+    ["n.title, n.body", "The text, or nothing"],
+    ["n.text", "The body, or the title without one"],
+    ["n.priority", "1 to 5"],
+    ["n.tags", "A list"],
+    ["n.url, n.icon", "The addresses, or nothing"],
+    ["n.data.…", "Anything in the data"],
+    ["n.source.name", "The source; also n.source.id"],
+    ["n.receivedAt", "When it arrived"],
+    ["n.id", "The notification's id"],
+  ];
+  return (
+    <Section title="Template help">
+      <p className="help">
+        Templates use Jinja. Put a value in with <code>{"{{ n.title }}"}</code>.
       </p>
-      <h3>Quiet hours</h3>
-      <label className="check">
-        <input type="checkbox" checked={quiet.enabled} onChange={(e) => setQuiet({ enabled: e.target.checked })} />
-        Keep quiet at set times
-      </label>
+      <dl className="definitions">
+        {variables.map(([name, meaning]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>{meaning}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="help">
+        Inside JSON, use <code>{"{{ n.title|tojson }}"}</code>, which adds the quotes. <code>{"{{ n|tojson }}"}</code> is
+        the whole notification.
+      </p>
+    </Section>
+  );
+}
+
+// ---- What every target has: a test, quiet hours and retries --------------------------------------
+
+type TargetProps = { id: string; type: TargetType; data: TargetData; onChange: (d: TargetData) => void };
+
+function TargetSections({ id, type, data, onChange }: TargetProps) {
+  const set = (patch: Partial<TargetData>) => onChange({ ...data, ...patch } as TargetData);
+  const setRetry = (patch: Partial<TargetData["retry"]>) => set({ retry: { ...data.retry, ...patch } });
+  const { retry } = data;
+  const alsoRetried = type === "apprise" ? ", as is Apprise's 424" : type === "agentmail" ? ", as is AgentMail's 409" : "";
+  return (
+    <>
+      <TestTarget id={id} type={type} data={data} />
+      <div className="sections">
+        <QuietHoursSection value={data.quietHours ?? defaultQuietHours()} onChange={(quietHours) => set({ quietHours })} />
+        <Section
+          title="Retries"
+          summary={retry.maxAttempts === 1 ? "Off" : `${retry.maxAttempts} attempts in ${formatDuration(retry.giveUpAfterSecs)}`}
+        >
+          <div className="columns">
+            <FieldSet label="Attempts in total">
+              <NumberInput label="Attempts in total" value={retry.maxAttempts} min={1} onChange={(maxAttempts) => setRetry({ maxAttempts })} />
+            </FieldSet>
+            <DurationField label="Give up after" value={retry.giveUpAfterSecs} onChange={(giveUpAfterSecs) => setRetry({ giveUpAfterSecs })} />
+            <DurationField label="First wait" value={retry.initialBackoffSecs} min={0} onChange={(initialBackoffSecs) => setRetry({ initialBackoffSecs })} />
+            <DurationField label="Longest wait" value={retry.maxBackoffSecs} onChange={(maxBackoffSecs) => setRetry({ maxBackoffSecs })} />
+            <DurationField label="Wait for an answer" value={data.timeoutSecs} onChange={(timeoutSecs) => set({ timeoutSecs })} />
+          </div>
+          <p className="help">
+            The wait doubles after each failure. Network errors, timeouts and HTTP 408, 425, 429 and 5xx are tried
+            again{alsoRetried}. Other 4xx answers give up at once.
+          </p>
+          <p className="help">
+            When it gives up, the notification goes to whatever its <Out name="fallback" /> dot is connected to.
+          </p>
+        </Section>
+      </div>
+    </>
+  );
+}
+
+const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+function QuietHoursSection({ value: quiet, onChange }: { value: QuietHours; onChange: (q: QuietHours) => void }) {
+  const set = (patch: Partial<QuietHours>) => onChange({ ...quiet, ...patch });
+  return (
+    <Section title="Quiet hours" summary={quiet.enabled ? `${quiet.start}–${quiet.end}` : "Off"}>
+      <Switch checked={quiet.enabled} onChange={(enabled) => set({ enabled })} label="Keep quiet at set times" />
       {quiet.enabled && (
         <>
-          <div className="grid-2">
-            <label className="field">
-              <span>From</span>
-              <input type="time" value={quiet.start} onChange={(e) => setQuiet({ start: e.target.value })} />
-            </label>
-            <label className="field">
-              <span>Until</span>
-              <input type="time" value={quiet.end} onChange={(e) => setQuiet({ end: e.target.value })} />
-            </label>
+          <div className="columns">
+            <Field label="From">
+              <input type="time" value={quiet.start} onChange={(e) => set({ start: e.target.value })} />
+            </Field>
+            <Field label={quiet.end <= quiet.start ? "Until (next day)" : "Until"}>
+              <input type="time" value={quiet.end} onChange={(e) => set({ end: e.target.value })} />
+            </Field>
           </div>
-          <div className="field">
-            <span>Starting on</span>
+          <FieldSet label="Starting on">
             <div className="days">
-              {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((label, day) => (
-                <button
-                  key={day}
-                  className={quiet.days.includes(day) ? "day on" : "day"}
-                  onClick={() =>
-                    setQuiet({
-                      days: quiet.days.includes(day) ? quiet.days.filter((d) => d !== day) : [...quiet.days, day].sort(),
-                    })
-                  }
-                >
-                  {label}
-                </button>
-              ))}
+              {[1, 2, 3, 4, 5, 6, 0].map((day) => {
+                const on = quiet.days.includes(day);
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    className={`day ${on ? "on" : ""}`}
+                    aria-pressed={on}
+                    aria-label={weekdays[day]}
+                    title={weekdays[day]}
+                    onClick={() => set({ days: on ? quiet.days.filter((d) => d !== day) : [...quiet.days, day].sort() })}
+                  >
+                    {weekdays[day].slice(0, 2)}
+                  </button>
+                );
+              })}
             </div>
-          </div>
-          <label className="field">
-            <span>Time zone</span>
-            <input className="mono" value={quiet.timezone} placeholder="the server's" onChange={(e) => setQuiet({ timezone: e.target.value })} />
-          </label>
-          <div className="grid-2">
-            <label className="field">
-              <span>Meanwhile</span>
-              <select value={quiet.action} onChange={(e) => setQuiet({ action: e.target.value as QuietHours["action"] })}>
-                <option value="hold">hold them until the end</option>
-                <option value="drop">drop them</option>
+          </FieldSet>
+          <div className="columns">
+            <Field label="Meanwhile">
+              <select value={quiet.action} onChange={(e) => set({ action: e.target.value as QuietHours["action"] })}>
+                <option value="hold">Hold until the end</option>
+                <option value="drop">Drop them</option>
               </select>
-            </label>
-            <label className="field">
-              <span>Still send</span>
+            </Field>
+            <Field label="Still send">
               <select
                 value={quiet.minPriority ?? ""}
-                onChange={(e) => setQuiet({ minPriority: e.target.value ? Number(e.target.value) : null })}
+                onChange={(e) => set({ minPriority: e.target.value ? Number(e.target.value) : null })}
               >
-                <option value="5">priority 5</option>
-                <option value="4">priority 4 and 5</option>
-                <option value="">nothing</option>
+                <option value="5">Urgent (5)</option>
+                <option value="4">High and urgent (4–5)</option>
+                {quiet.minPriority !== null && quiet.minPriority < 4 && (
+                  <option value={quiet.minPriority}>Priority {quiet.minPriority} and up</option>
+                )}
+                <option value="">Nothing</option>
               </select>
-            </label>
+            </Field>
           </div>
-          <p className="muted small">
-            An end before the start runs past midnight. Held notifications are sent when quiet hours end, and their
-            give-up time counts from then. Fallbacks have their own quiet hours.
-          </p>
+          <Field label="Time zone">
+            <input className="mono" value={quiet.timezone} placeholder="The server's" onChange={(e) => set({ timezone: e.target.value })} />
+          </Field>
+          <p className="help">Fallback targets follow their own quiet hours, not these.</p>
         </>
       )}
-      <h3>Test</h3>
+    </Section>
+  );
+}
+
+function TestTarget({ id, type, data }: Omit<TargetProps, "onChange">) {
+  const [outcome, setOutcome] = useState<TestOutcome | { failed: string }>();
+  const [testing, setTesting] = useState(false);
+  const [priority, setPriority] = useState(3);
+  const [icon, setIcon] = useState("");
+  const showsIcons = type === "discord" || type === "ntfy" || type === "http";
+
+  async function send() {
+    setTesting(true);
+    setOutcome(undefined);
+    try {
+      const notification = {
+        title: "Test notification",
+        body: "Sent from Switchboard's GUI.",
+        priority,
+        tags: ["test"],
+        ...(showsIcons && icon.trim() ? { icon: icon.trim() } : {}),
+      };
+      setOutcome(await api<TestOutcome>("/api/test", { method: "POST", json: { id, type, target: data, notification } }));
+    } catch (e) {
+      setOutcome({ failed: describe(e) });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  return (
+    <section className="test">
+      <h3>Try it</h3>
+      <p className="help">Sends one notification now with these settings, saved or not. Quiet hours and retries don't apply.</p>
+      <div className="test-row">
+        <select aria-label="Priority of the test" value={priority} onChange={(e) => setPriority(Number(e.target.value))}>
+          <PriorityOptions />
+        </select>
+        <button type="button" disabled={testing} onClick={send}>
+          <Icon name="send" /> {testing ? "Sending…" : "Send a test"}
+        </button>
+      </div>
       {showsIcons && (
-        <label className="field">
-          <span>Icon for the test</span>
-          <input className="mono" value={testIcon} placeholder="none" onChange={(e) => setTestIcon(e.target.value)} />
-        </label>
+        <input
+          className="mono"
+          aria-label="Icon URL for the test"
+          value={icon}
+          placeholder="Icon URL for the test (optional)"
+          onChange={(e) => setIcon(e.target.value)}
+        />
       )}
-      <button
-        disabled={testing}
-        onClick={async () => {
-          setTesting(true);
-          try {
-            const notification = {
-              title: "Test notification",
-              body: "Sent from Switchboard's GUI.",
-              priority: 3,
-              tags: ["test"],
-              ...(showsIcons && testIcon.trim() ? { icon: testIcon.trim() } : {}),
-            };
-            setTest(await api<TestOutcome>("/api/test", { method: "POST", json: { id, type, target: data, notification } }));
-          } catch (e) {
-            setTest({ failed: describe(e) });
-          } finally {
-            setTesting(false);
-          }
-        }}
-      >
-        {testing ? "Sending…" : "Send a test notification"}
-      </button>
-      <div className="muted small">Sends one request now with these settings, saved or not. No retries, no quiet hours.</div>
-      {test && "failed" in test && <div className="error">{test.failed}</div>}
-      {test && !("failed" in test) && (
-        <div className={`test-result ${test.ok ? "ok" : "bad"}`}>
-          <div>
-            <strong>{test.ok ? "Delivered" : "Failed"}</strong>
-            {test.httpStatus && ` · HTTP ${test.httpStatus}`} · {test.durationMs} ms
-          </div>
-          {test.error && <div>{test.error}</div>}
-          {test.request && (
+      {outcome && "failed" in outcome && <Callout kind="error">{outcome.failed}</Callout>}
+      {outcome && !("failed" in outcome) && (
+        <Callout kind={outcome.ok ? "ok" : "error"}>
+          <strong>{outcome.ok ? "Delivered" : "Failed"}</strong>{" "}
+          <span className="muted">
+            {outcome.httpStatus ? `HTTP ${outcome.httpStatus}, ` : ""}
+            {outcome.durationMs} ms
+          </span>
+          {outcome.error && <div>{outcome.error}</div>}
+          {outcome.request && (
             <details>
-              <summary>Request sent</summary>
-              <pre className="code small">
-                {test.request.method} {test.request.url}
+              <summary>What was sent</summary>
+              <pre className="code">
+                {outcome.request.method} {outcome.request.url}
                 {"\n"}
-                {test.request.headers.map(([k, v]) => `${k}: ${v}\n`).join("")}
+                {outcome.request.headers.map(([k, v]) => `${k}: ${v}\n`).join("")}
                 {"\n"}
-                {test.request.body}
+                {outcome.request.body}
               </pre>
             </details>
           )}
-          {test.response && (
+          {outcome.response && (
             <details>
-              <summary>Response</summary>
-              <pre className="code small">{test.response}</pre>
+              <summary>What came back</summary>
+              <pre className="code">{outcome.response}</pre>
             </details>
           )}
-        </div>
+        </Callout>
       )}
-    </>
-  );
-}
-
-function Num({ label, value, min, onChange }: { label: string; value: number; min: number; onChange: (v: number) => void }) {
-  return (
-    <label className="field">
-      <span>{label}</span>
-      <input type="number" min={min} value={value} onChange={(e) => onChange(Math.max(min, Number(e.target.value) || min))} />
-    </label>
+    </section>
   );
 }

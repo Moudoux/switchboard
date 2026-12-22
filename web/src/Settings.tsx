@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, describe, formatTime } from "./api";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { api, describe, formatDate, formatTime, timeAgo } from "./api";
 import { type AuthStatus, describeError, describeSso, guessDeviceName, registerPasskey, startSso } from "./auth";
+import { ask, Callout, Icon, type IconName, toast } from "./ui";
 
 type Passkey = { id: string; name: string; createdAt: number; lastUsedAt: number | null };
 type Identity = {
@@ -15,143 +16,189 @@ type Identity = {
 };
 
 export function Settings({ sso, ssoResult }: { sso: AuthStatus["sso"]; ssoResult?: string }) {
-  const [keys, setKeys] = useState<Passkey[]>([]);
+  const [keys, setKeys] = useState<Passkey[]>();
   const [identities, setIdentities] = useState<Identity[]>([]);
   const [name, setName] = useState(guessDeviceName());
-  const result = ssoResult ? describeSso(ssoResult) : undefined;
-  const [error, setError] = useState<string | undefined>(result && !result.ok ? result.text : undefined);
+  const [result, setResult] = useState(ssoResult ? describeSso(ssoResult) : undefined);
+  const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const load = useCallback(() => {
-    api<Passkey[]>("/api/passkeys").then(setKeys).catch((e) => setError(describe(e)));
-    api<Identity[]>("/api/sso/identities").then(setIdentities).catch((e) => setError(describe(e)));
+  const load = useCallback(async () => {
+    try {
+      const [k, i] = await Promise.all([api<Passkey[]>("/api/passkeys"), api<Identity[]>("/api/sso/identities")]);
+      setKeys(k);
+      setIdentities(i);
+      setError(undefined);
+    } catch (e) {
+      setError(`Couldn't load the settings: ${describe(e)}`);
+    }
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => void load(), [load]);
+
+  async function remove(path: string, done: string) {
+    try {
+      await api(path, { method: "DELETE" });
+      toast(done);
+    } catch (e) {
+      toast(describe(e), { kind: "error" });
+    }
+    await load();
+  }
 
   return (
-    <div className="settings">
-      {(sso || identities.length > 0) && (
-        <>
-          <h2>Single sign-on</h2>
-          <p className="muted">
-            {sso?.autoRegister
-              ? "Anyone the provider lets through can sign in, and is linked here the first time. Unlinking an account only lasts until it signs in again; to keep someone out, change who may use this client at the provider."
-              : "Only an account linked here can sign in."}{" "}
-            An account is recognised by the provider and its user id, not by email.
+    <div className="settings-page">
+      <div className="settings">
+        <h1>Settings</h1>
+        {error && <Callout kind="error">{error}</Callout>}
+        {result && <Callout kind={result.ok ? "ok" : "error"}>{result.text}</Callout>}
+
+        <section className="card">
+          <header>
+            <h2>Passkeys</h2>
+            <p className="muted">Sign in with your fingerprint, face or device PIN. Switchboard has no passwords.</p>
+          </header>
+          {keys?.length === 0 && <p className="placeholder">No passkeys yet.</p>}
+          <ul className="credentials">
+            {keys?.map((k) => (
+              <Credential
+                key={k.id}
+                icon="key"
+                name={k.name}
+                createdAt={k.createdAt}
+                verb="Added"
+                lastUsedAt={k.lastUsedAt}
+                action="Remove"
+                onAction={async () => {
+                  const yes = await ask({
+                    title: `Remove the passkey "${k.name}"?`,
+                    body: "It can't be used to sign in to Switchboard any more. You may also want to delete it from the device or password manager it's saved in.",
+                    action: "Remove passkey",
+                    danger: true,
+                  });
+                  if (yes) await remove(`/api/passkeys/${encodeURIComponent(k.id)}`, "Passkey removed.");
+                }}
+              />
+            ))}
+          </ul>
+          <form
+            className="add-row"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setBusy(true);
+              try {
+                await registerPasskey(name.trim());
+                toast("Passkey added.");
+                await load();
+              } catch (err) {
+                toast(describeError(err), { kind: "error" });
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <label>
+              <span className="field-label">Name for a new passkey</span>
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Such as the device it's on" />
+            </label>
+            <button type="submit" className="primary" disabled={busy || !name.trim()}>
+              <Icon name="plus" /> {busy ? "Waiting for passkey…" : "Add passkey"}
+            </button>
+          </form>
+          <p className="help">
+            To set up a device you can't sign in on yet, run <code>switchboard enroll</code> on the server and open the
+            link it prints on that device.
           </p>
-          {result?.ok && <p>{result.text}</p>}
-          {identities.length > 0 && (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Account</th>
-                  <th>Provider</th>
-                  <th>Linked</th>
-                  <th>Last used</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {identities.map((i) => (
-                  <tr key={i.id}>
-                    <td title={`sub: ${i.subject}`}>{i.label}</td>
-                    <td>
+        </section>
+
+        {(sso || identities.length > 0) && (
+          <section className="card">
+            <header>
+              <h2>Single sign-on</h2>
+              <p className="muted">
+                {sso?.autoRegister
+                  ? "Everyone your provider lets through can sign in, and is added here the first time. To keep someone out, take away their access at the provider: an account you unlink is added again when it signs in."
+                  : "Only accounts linked here can sign in. They're recognised by their user id at the provider, not by email address."}
+              </p>
+            </header>
+            {identities.length === 0 && <p className="placeholder">No accounts linked yet.</p>}
+            <ul className="credentials">
+              {identities.map((i) => (
+                <Credential
+                  key={i.id}
+                  icon="user"
+                  name={i.label}
+                  title={`User id (sub): ${i.subject}`}
+                  detail={
+                    <>
                       {i.issuer}
-                      {!i.active && <span className="muted"> (not set up now)</span>}
-                    </td>
-                    <td>{formatTime(i.createdAt)}</td>
-                    <td>{i.lastUsedAt ? formatTime(i.lastUsedAt) : "never"}</td>
-                    <td>
-                      <button
-                        className="danger small-btn"
-                        onClick={async () => {
-                          if (!confirm(`Unlink "${i.label}"? It won't be able to sign in any more.`)) return;
-                          setError(undefined);
-                          await api(`/api/sso/identities/${i.id}`, { method: "DELETE" }).catch((e) => setError(describe(e)));
-                          load();
-                        }}
-                      >
-                        Unlink
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {sso && (
-            <div className="row">
-              <button
-                className="primary"
-                onClick={() => startSso("link").catch((e) => setError(describeError(e)))}
-              >
-                Link single sign-on
-              </button>
-            </div>
-          )}
-        </>
-      )}
-      <h2>Passkeys</h2>
-      <p className="muted">Signing in to Switchboard needs a passkey or a linked single sign-on account. There are no passwords.</p>
-      <table className="table">
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Added</th>
-            <th>Last used</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {keys.map((k) => (
-            <tr key={k.id}>
-              <td>{k.name}</td>
-              <td>{formatTime(k.createdAt)}</td>
-              <td>{k.lastUsedAt ? formatTime(k.lastUsedAt) : "never"}</td>
-              <td>
-                <button
-                  className="danger small-btn"
-                  onClick={async () => {
-                    if (!confirm(`Remove the passkey "${k.name}"?`)) return;
-                    setError(undefined);
-                    await api(`/api/passkeys/${encodeURIComponent(k.id)}`, { method: "DELETE" }).catch((e) => setError(describe(e)));
-                    load();
+                      {!i.active && <span className="warn-text"> · not the current provider, so it can't sign in</span>}
+                    </>
+                  }
+                  createdAt={i.createdAt}
+                  verb="Linked"
+                  lastUsedAt={i.lastUsedAt}
+                  action="Unlink"
+                  onAction={async () => {
+                    const yes = await ask({
+                      title: `Unlink "${i.label}"?`,
+                      body: sso?.autoRegister && i.active
+                        ? "It's linked again the next time it signs in. To keep it out, take away its access at the provider."
+                        : "It can't sign in to Switchboard any more, unless it's linked again.",
+                      action: "Unlink account",
+                      danger: true,
+                    });
+                    if (yes) await remove(`/api/sso/identities/${i.id}`, "Account unlinked.");
                   }}
-                >
-                  Remove
-                </button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <h3>Add a passkey</h3>
-      <div className="row">
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name, such as the device" />
-        <button
-          className="primary"
-          disabled={busy || !name.trim()}
-          onClick={async () => {
-            setBusy(true);
-            setError(undefined);
-            try {
-              await registerPasskey(name.trim());
-              load();
-            } catch (e) {
-              setError(describeError(e));
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          {busy ? "Waiting for passkey…" : "Add passkey"}
-        </button>
+                />
+              ))}
+            </ul>
+            {sso && (
+              <button
+                type="button"
+                onClick={() => {
+                  setResult(undefined);
+                  startSso("link").catch((e) => toast(describeError(e), { kind: "error" }));
+                }}
+              >
+                <Icon name="plus" /> Link an account
+              </button>
+            )}
+          </section>
+        )}
       </div>
-      <p className="muted small">
-        To add a passkey on a phone or another computer without signing in there, run{" "}
-        <code>switchboard enroll</code> on the server and open its link on that device. The same link can
-        also link single sign-on.
-      </p>
-      {error && <p className="error">{error}</p>}
     </div>
+  );
+}
+
+function Credential({ icon, name, title, detail, verb, createdAt, lastUsedAt, action, onAction }: {
+  icon: IconName;
+  name: string;
+  title?: string;
+  detail?: ReactNode;
+  verb: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+  action: string;
+  onAction: () => void;
+}) {
+  return (
+    <li>
+      <span className="credential-icon">
+        <Icon name={icon} />
+      </span>
+      <div>
+        <strong title={title}>{name}</strong>
+        {detail && <div className="credential-detail">{detail}</div>}
+        <div className="credential-detail">
+          <span title={formatTime(createdAt)}>
+            {verb} {formatDate(createdAt)}
+          </span>
+          {" · "}
+          {lastUsedAt ? <span title={formatTime(lastUsedAt)}>last used {timeAgo(lastUsedAt)}</span> : "never used"}
+        </div>
+      </div>
+      <button type="button" className="small danger" onClick={onAction}>
+        {action}
+      </button>
+    </li>
   );
 }

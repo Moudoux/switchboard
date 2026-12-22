@@ -53,7 +53,7 @@ Switchboard can sign in through an OpenID Connect provider, with the authorizati
 1. In the provider, add a client (confidential, with a secret) with the callback URL `https://<your Switchboard>/api/auth/oidc/callback`, the address in `SWITCHBOARD_ORIGIN` plus that path. The scopes are `openid profile email` unless you change `SWITCHBOARD_OIDC_SCOPES`; only `openid` is needed.
 2. Set `SWITCHBOARD_OIDC_ISSUER`, `SWITCHBOARD_OIDC_CLIENT_ID` and `SWITCHBOARD_OIDC_CLIENT_SECRET_FILE` (or `SWITCHBOARD_OIDC_CLIENT_SECRET`), and restart. When the provider's certificate comes from your own CA, point `SWITCHBOARD_OIDC_CA_FILE` at it.
 3. **Link your account.** Unless auto-registration is on (below), only a linked account can sign in; any other gets an error and no session. An account is the provider's issuer and its user id (`sub`), never the email address. Either:
-   - signed in with a passkey, open **Settings** and click **Link single sign-on**, or
+   - signed in with a passkey, open **Settings** and click **Link an account**, or
    - run `switchboard enroll` and, on its page, choose the single sign-on button instead of registering a passkey.
 4. Optionally, set `SWITCHBOARD_PASSKEY_LOGIN=false`, so the sign-in page only offers single sign-on. Passkeys you have stay registered, and `enroll` still works.
 
@@ -118,7 +118,7 @@ A notification reaching the same target by two paths is delivered to it once.
 
 ### Quiet hours
 
-Every target can have quiet hours: a daily period, such as 22:00 to 07:00, on the days you pick, in an IANA time zone (the GUI fills in your browser's; empty uses the server's `TZ`). A period whose end isn't after its start runs past midnight, and belongs to the day it starts on. During quiet hours a new delivery is either **held** until they end or **dropped** (shown as *skipped*). Notifications of priority 5, or 4 and 5, can still go through. A held delivery's give-up time counts from the end of quiet hours. Quiet hours are checked when a delivery is created, and fallback targets check their own. **Send again** and **Retry** in the history send at once, ignoring dedupe nodes and quiet hours. Saving the graph applies it to new notifications at once; deliveries already queued keep their target but use its current settings.
+Every target can have quiet hours: a daily period, such as 22:00 to 07:00, on the days you pick, in an IANA time zone (the GUI fills in your browser's; empty uses the server's `TZ`). A period whose end isn't after its start runs past midnight, and belongs to the day it starts on. During quiet hours a new delivery is either **held** until they end or **dropped** (shown as *skipped*). Notifications of priority 5, or 4 and 5, can still go through. A held delivery's give-up time counts from the end of quiet hours. Quiet hours are checked when a delivery is created, and fallback targets check their own. **Send again**, **Try again** and **Send now** in the history send at once, ignoring dedupe nodes and quiet hours. Saving the graph applies it to new notifications at once; deliveries already queued keep their target but use its current settings.
 
 ### Templates
 
@@ -137,7 +137,7 @@ The URL, header values and body of an HTTP target, and the title and body of an 
 | `n.receivedAt`, `n.receivedAtMs` | RFC 3339 time, and Unix milliseconds      |
 | `n.id`                           | the notification's id                     |
 
-Use `|tojson` to put values into JSON safely: `{"text": {{ n.text|tojson }}}`. `{{ n|tojson }}` sends everything. A body that is valid JSON is sent as `application/json` unless a `Content-Type` header says otherwise. The **Send a test notification** button in the GUI shows exactly what a target sends and what came back.
+Use `|tojson` to put values into JSON safely: `{"text": {{ n.text|tojson }}}`. `{{ n|tojson }}` sends everything. A body that is valid JSON is sent as `application/json` unless a `Content-Type` header says otherwise. The **Send a test** button in the GUI shows exactly what a target sends and what came back.
 
 ### Retries
 
@@ -192,6 +192,7 @@ Open http://localhost:5173, then run `just enroll` for the first passkey's link.
 | `server/migrations/`         | The SQLite schema                                             |
 | `web/src/flow/`              | The routing editor                                            |
 | `web/src/Notifications.tsx`  | The notification history                                      |
+| `web/src/ui.tsx`             | The GUI's icons, form controls, dialogs and toasts            |
 
 Pushes to `main` publish `ghcr.io/moudoux/switchboard:latest`. When a push to `main` passes CI and its version (in `server/Cargo.toml` and `web/package.json`) has no tag yet, CI releases it. The same image is also tagged `1.2.0` and `1.2`, and a `v1.2.0` tag and GitHub Release are created. To release, bump the version in both files.
 
