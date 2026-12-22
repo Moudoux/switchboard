@@ -305,8 +305,9 @@ nav { display: flex; gap: 4px; }
 .tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 main { position: relative; flex: 1; min-height: 0; }
 .page { position: absolute; inset: 0; }
-/* Hidden but laid out, so the canvas keeps its size and place. */
-.page.away { visibility: hidden; }
+/* Hidden but laid out, so the canvas keeps its size and place. React Flow sets `visibility: visible`
+   on each node itself, which would show it through a hidden parent, so everything inside is hidden too. */
+.page.away, .page.away * { visibility: hidden !important; }
 
 /* ---- Sign-in ---- */
 .auth-layer { position: fixed; inset: 0; z-index: 50; background: var(--bg); }
