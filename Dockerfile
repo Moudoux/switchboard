@@ -4,7 +4,7 @@
 
 # ---- GUI ------------------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM node:26-trixie-slim AS web
-RUN npm install --global pnpm@12.28.0
+RUN npm install --global pnpm@12.29.0
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile

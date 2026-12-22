@@ -14,36 +14,36 @@ base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 futures = { version = "0.3.34", default-features = false, features = ["std"] }
 hex = { version = "0.4.3", default-features = false, features = ["std"] }
 # The system's time zone database when there is one, else the bundled copy (distroless has none).
-jiff = { version = "1.1.0", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-always"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-always"] }
 # ID token checks only, on aws-lc-rs.
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"] }
 # prctl(PR_SET_DUMPABLE) at start. Already in the tree through tokio.
 libc = { version = "0.2.191", default-features = false }
 # The defaults are what templates can use (filters, macros, includes, loop.previtem), so they stay.
 minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "debug", "macros", "multi_template", "adjacent_loop_items", "std_collections", "json", "serde", "urlencode"] }
-rand = { version = "0.10.4", default-features = false, features = ["std", "thread_rng"] }
+rand = { version = "0.10.5", default-features = false, features = ["std", "thread_rng"] }
 # Unicode stays on: it's what user-written patterns mean.
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }
 # aws-lc-rs, installed as the process default at start: it offers the post-quantum X25519MLKEM768.
-rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 sha2 = { version = "0.11.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros", "json"] }
 time = { version = "0.3.55", default-features = false, features = ["std"] }
-tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "fs"] }
+tokio = { version = "1.54.2", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "fs"] }
 tokio-stream = { version = "0.1.19", default-features = false, features = ["sync"] }
 tower-http = { version = "0.7.1", default-features = false, features = ["fs", "trace"] }
-tracing = { version = "0.1.44", default-features = false, features = ["std", "attributes"] }
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "fmt", "ansi", "env-filter", "tracing-log"] }
+tracing = { version = "0.1.45", default-features = false, features = ["std", "attributes"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["std", "fmt", "ansi", "env-filter", "tracing-log"] }
 url = { version = "2.5.9", default-features = false, features = ["std"] }
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v7", "serde"] }
-webauthn-rs = { version = "0.6.2", default-features = false }
+webauthn-rs = { version = "0.6.3", default-features = false }
 
 [dev-dependencies]
 # Signing keys for the test OpenID Connect provider. Already in the tree through rustls.
-aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 # The test provider's token endpoint takes a form.
 axum = { version = "0.8.9", default-features = false, features = ["form"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
