@@ -102,7 +102,14 @@ export type AgentMailData = TargetCommon & {
   inbox: string;
   to: string[];
   region: "us" | "eu";
+  /** The most emails in a day, one per recipient; null is no limit, left out is the free plan's 100. */
+  dailyLimit?: number | null;
 };
+/** AgentMail's free plan. */
+export const FREE_DAILY_EMAILS = 100;
+export const dailyLimitOf = (d: AgentMailData) => (d.dailyLimit === undefined ? FREE_DAILY_EMAILS : d.dailyLimit);
+/** Emails sent today by each AgentMail target in the saved graph, by its id. */
+export type EmailUsage = { sent: Record<string, number>; /** When the count starts over. */ resetsAt: number };
 export type MonitorData = TargetCommon & {
   /** The board's address. */
   url: string;

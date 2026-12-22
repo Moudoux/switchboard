@@ -83,7 +83,7 @@ The same baseline as CashPulse, Ferrofluid, Tidemark and Driftwatch.
 - **What:** `agentmail` in the graph (`AgentMailTarget`: `apiKey`, `inbox`, `to`, `region` us|eu), `render_agentmail` in `engine/send.rs`. AgentMail was picked over Resend (needs a verified domain to email anyone but yourself) and Gmail over SMTP (an app password that can also read the mailbox, and a mail library).
 - **Idempotency:** the key is the delivery's id and a hash of the request. AgentMail answers 409 with the same code (`conflict`) for a request still in progress and for a key reused with other content; the hash rules out the second, so every 409 is retried. From its docs (`/errors.md`, `/knowledge-base/preventing-duplicate-sends.md`).
 - **Write-only API key:** `hide_keys` and `restore_keys` in `api/admin.rs`. `/api/test` takes the node's `id` to use the saved key. Discord, ntfy, Apprise and HTTP credentials are still sent to the GUI.
-- **Limits:** the free plan has 100 emails a day. A 429 carries a `Retry-After` of about a second even for the daily limit, so the default retries are used up in about 10 minutes and the fallback takes over.
+- **Limits:** the free plan has 100 emails a day. See the daily limit below.
 - **Look:** `email_html` draws a rounded card (tables and inline styles, with dark mode through a `<style>`). Checked in Chrome only, not in real mail apps.
 - **Not verified:** a real send with a real key, and whether a free account can email any address (the docs name no restriction, but no promise either).
 
@@ -96,6 +96,13 @@ The same baseline as CashPulse, Ferrofluid, Tidemark and Driftwatch.
 - **React Flow 13:** `fitView`'s `padding` as a number is in pixels, not a fraction.
 - **Verified** in WebKit (a `WKWebView` driven from a Swift script, since Chrome isn't installed on the Mac) against a scratch database, with scripted clicks and drags, in dark, light and phone sizes.
 - **Not verified:** real passkey and single sign-on flows, touch, and other browsers.
+
+### Daily email limit (2026-12-22, released in 0.7.0)
+
+- **What:** `dailyLimit` on `agentmail` nodes (missing is 100, null is none), counted in `email_sends` (migration `0005_email_sends.sql`) by `engine/quota.rs`. Room is reserved in one SQL statement before sending and given back when the email certainly wasn't sent; a timeout keeps it. At the limit the delivery fails without an attempt and its fallbacks start.
+- **From AgentMail's docs** (`/knowledge-base/rate-limits.md`, `/knowledge-base/agent-sign-up-limits.md`): the limit is per account, each recipient is one email, and the refusal is a 429 with `Daily send limit exceeded`, which is now final instead of retried. When its day starts isn't documented; we use midnight UTC.
+- **GUI:** `GET /api/email-usage`, refreshed on the `usage` event, shown on the card and in the side panel.
+- **Not verified:** against the real AgentMail, including the text of its 429.
 
 ## Next steps, in order
 

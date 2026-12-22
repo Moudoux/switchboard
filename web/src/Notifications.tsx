@@ -492,8 +492,8 @@ function DeliveryCard({ d, childrenOf, onChange }: { d: Delivery; childrenOf: (d
     }
   }
 
-  // The last attempt's answer already says why it failed; anything else is the only explanation there is.
-  const reason = d.status !== "delivered" && d.tries.length === 0 ? d.lastError : null;
+  // The last attempt's answer already says why it failed; anything else needs saying, such as a daily limit.
+  const reason = d.status !== "delivered" && d.lastError !== d.tries.at(-1)?.error ? d.lastError : null;
   return (
     <div className="delivery">
       <div className="delivery-card">

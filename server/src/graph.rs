@@ -250,6 +250,14 @@ pub struct AgentMailTarget {
     pub to: Vec<String>,
     #[serde(default)]
     pub region: AgentMailRegion,
+    /// The most emails to send in a day (UTC), one per recipient; after that its fallbacks take
+    /// over. Left out it's the free plan's 100, and null is no limit. See `engine::quota`.
+    #[serde(default = "default_daily_limit")]
+    pub daily_limit: Option<u32>,
+}
+
+fn default_daily_limit() -> Option<u32> {
+    Some(100)
 }
 
 impl AgentMailTarget {
@@ -703,6 +711,13 @@ impl Graph {
                     }
                     if t.recipients().next().is_none() {
                         errors.push(format!("target \"{name}\" needs an address to send to"));
+                    }
+                    if let Some(limit) = t.daily_limit
+                        && (limit == 0 || t.recipients().count() > limit as usize)
+                    {
+                        errors.push(format!(
+                            "target \"{name}\": the daily limit is too low for one email to every address"
+                        ));
                     }
                     for address in t.recipients().filter(|a| !is_email(a)) {
                         errors.push(format!(
@@ -1176,12 +1191,12 @@ mod tests {
                 {"id": "n", "type": "ntfy", "data": {"name": "Phone", "topic": "no spaces", "server": "ntfy.sh"}},
                 {"id": "m", "type": "claude-monitor", "data": {"name": "Desk", "url": "192.168.1.51", "textSize": 9}},
                 {"id": "a", "type": "agentmail", "data": {"name": "Email", "inbox": "nas", "to": ["Me <me@example.com>", "a@b@c"]}},
-                {"id": "b", "type": "agentmail", "data": {"name": "Email 2", "apiKey": "am x", "inbox": "nas@agentmail.to"}}
+                {"id": "b", "type": "agentmail", "data": {"name": "Email 2", "apiKey": "am x", "inbox": "nas@agentmail.to", "dailyLimit": 0}}
             ],
             "edges": [{"id": "e1", "source": "d", "target": "src", "sourceHandle": "fallback"}]
         }))
         .unwrap();
-        // The icon, 3 for Discord, 2 for ntfy, 2 for the monitor, 4 and 2 for the emails and the edge.
-        assert_eq!(bad.validate().len(), 15, "{:?}", bad.validate());
+        // The icon, 3 for Discord, 2 for ntfy, 2 for the monitor, 4 and 3 for the emails and the edge.
+        assert_eq!(bad.validate().len(), 16, "{:?}", bad.validate());
     }
 }

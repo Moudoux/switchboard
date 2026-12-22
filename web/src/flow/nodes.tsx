@@ -17,12 +17,14 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import {
+  dailyLimitOf,
   formatDuration,
   isTarget,
   type AgentMailData,
   type AppriseData,
   type DedupData,
   type DiscordData,
+  type EmailUsage,
   type FilterData,
   type GroupData,
   type HttpData,
@@ -40,6 +42,9 @@ import type { Problem } from "./problems";
 
 /** Each node's problems, by its id. Not in the nodes' data, which is what gets saved. */
 export const ProblemsContext = createContext<Map<string, Problem[]>>(new Map());
+
+/** Today's email counts. Undefined until they're loaded. */
+export const EmailUsageContext = createContext<EmailUsage | undefined>(undefined);
 
 type CardProps = { id: string; type: NodeType; name: string; selected: boolean; image?: string; label?: string; children?: ReactNode };
 
@@ -210,7 +215,28 @@ function AgentMailNode({ id, data, selected }: NodeProps<Node<AgentMailData, "ag
           {to.length > 1 && ` and ${to.length - 1} more`}
         </div>
       )}
+      <EmailCount id={id} data={data} />
     </TargetCard>
+  );
+}
+
+/** How many emails went out today, with a bar when there's a limit. Nothing before the node is saved. */
+export function EmailCount({ id, data }: { id: string; data: AgentMailData }) {
+  const sent = useContext(EmailUsageContext)?.sent[id];
+  const limit = dailyLimitOf(data);
+  if (sent === undefined) return null;
+  if (limit === null) return <div className="node-line">{sent} sent today</div>;
+  // No room for one more email to every address.
+  const full = sent + Math.max(1, data.to.filter((a) => a.trim()).length) > limit;
+  return (
+    <div className={`email-count ${full ? "full" : ""}`}>
+      <div>
+        {full ? `Limit reached, ${sent} of ${limit}` : `${sent} of ${limit} sent today`}
+      </div>
+      <div className="email-bar" aria-hidden>
+        <span style={{ width: `${Math.min(100, (sent / limit) * 100)}%` }} />
+      </div>
+    </div>
   );
 }
 

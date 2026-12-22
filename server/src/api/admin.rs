@@ -14,7 +14,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
 use super::{ApiError, ApiResult};
-use crate::engine::{self, send};
+use crate::engine::{self, quota};
 use crate::graph::{Graph, NodeKind, Target};
 use crate::notification::{Input, Notification};
 use crate::state::AppState;
@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
         .route("/graph", put(put_graph))
         .route("/sources/{id}/token", post(new_token))
         .route("/targets", get(list_targets))
+        .route("/email-usage", get(email_usage))
         .route("/notifications", get(list_notifications))
         .route("/notifications/{id}", get(get_notification))
         .route("/notifications/{id}/redeliver", post(redeliver))
@@ -203,6 +204,22 @@ async fn list_targets(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         }
     }
     Ok(Json(json!(targets)))
+}
+
+/// How many emails count against each AgentMail target's limit today, by the target's id.
+async fn email_usage(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let graph = state.graph();
+    let now = now_ms();
+    let mut sent = serde_json::Map::new();
+    for (id, target) in graph.targets() {
+        if let Target::AgentMail(mail) = target {
+            let used = quota::used(&state.db, quota::day(now), id, mail).await?;
+            sent.insert(id.to_string(), json!(used));
+        }
+    }
+    Ok(Json(
+        json!({ "sent": sent, "resetsAt": quota::resets_at(now) }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -483,7 +500,11 @@ async fn test_target(
     };
     // Every test is a message of its own.
     let delivery_id = format!("test-{}", uuid::Uuid::now_v7());
-    let outcome = send::send(&state.http, target, &n, &delivery_id).await;
+    let target_id = req.id.as_deref().unwrap_or("test");
+    let outcome = match quota::send(&state, target_id, target, &n, &delivery_id).await? {
+        quota::Sent::Tried(outcome) => outcome,
+        quota::Sent::AtLimit(why) => return Err(ApiError::bad_request(why)),
+    };
     Ok(Json(
         serde_json::to_value(outcome).map_err(ApiError::internal)?,
     ))
@@ -609,6 +630,70 @@ mod tests {
         let mut other = graph("", "b@example.com");
         other["nodes"][0]["id"] = json!("mail-2");
         assert!(put(3, other).await.is_err());
+
+        state.db.close().await;
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[tokio::test]
+    async fn at_the_daily_limit_the_fallback_takes_over() {
+        let (state, path) = state(json!({
+            "nodes": [
+                {"id": "src", "type": "source", "data": {"name": "Backup"}},
+                {"id": "mail", "type": "agentmail", "data": {
+                    "name": "Email", "apiKey": "am_x", "inbox": "nas@agentmail.to",
+                    "to": ["a@example.com"], "dailyLimit": 7
+                }},
+                {"id": "phone", "type": "ntfy", "data": {"name": "Phone", "topic": "alerts"}}
+            ],
+            "edges": [
+                {"id": "e1", "source": "src", "target": "mail"},
+                {"id": "e2", "source": "mail", "target": "phone", "sourceHandle": "fallback"}
+            ]
+        }))
+        .await;
+        sqlx::query("INSERT INTO email_sends VALUES ('earlier', ?, 'mail', 'x', 7)")
+            .bind(quota::day(now_ms()))
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let Json(usage) = email_usage(State(state.clone())).await.unwrap();
+        assert_eq!(usage["sent"], json!({"mail": 7}));
+        assert!(usage["resetsAt"].as_i64().unwrap() > now_ms());
+
+        let id = notify(&state, "Disk full", 3).await;
+        let delivery: String =
+            sqlx::query_scalar("SELECT id FROM deliveries WHERE notification_id = ?")
+                .bind(&id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        engine::delivery::attempt_inner(&state, &delivery)
+            .await
+            .unwrap();
+
+        let Json(n) = get_notification(State(state.clone()), Path(id))
+            .await
+            .unwrap();
+        let [mail, phone] = n["deliveryList"].as_array().unwrap().as_slice() else {
+            panic!("{n}");
+        };
+        assert_eq!(mail["status"], "failed");
+        assert_eq!(mail["tries"], json!([]), "nothing was sent");
+        assert!(mail["lastError"].as_str().unwrap().contains("7 of 7"));
+        assert_eq!(phone["targetId"], "phone");
+        assert_eq!(phone["parentId"], json!(delivery));
+
+        // A test from the GUI is an email like any other.
+        let test = TestRequest {
+            id: Some("mail".into()),
+            kind: "agentmail".into(),
+            target: json!({"name": "Email", "inbox": "nas@agentmail.to", "to": ["a@example.com"], "dailyLimit": 7}),
+            notification: None,
+        };
+        assert!(test_target(State(state.clone()), Json(test)).await.is_err());
 
         state.db.close().await;
         for suffix in ["", "-wal", "-shm"] {

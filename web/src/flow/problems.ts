@@ -3,6 +3,7 @@
 
 import type { Edge, Node } from "@xyflow/react";
 import {
+  dailyLimitOf,
   isTarget,
   type AgentMailData,
   type AppriseData,
@@ -67,6 +68,7 @@ export function problemsOf(node: Node, edges: Edge[], hasToken: boolean): Proble
       for (const a of to.filter((x) => !isEmail(x))) error(`"${a.trim()}" isn't an email address.`);
       if (!isEmail(d.inbox)) error("Fill in the AgentMail inbox it's sent from.");
       if (!d.apiKeySet && !d.apiKey.trim()) error("Paste an AgentMail API key.");
+      if (to.length > (dailyLimitOf(d) ?? Infinity)) error("The daily limit is too low for one email to every address.");
       break;
     }
     case "claude-monitor":

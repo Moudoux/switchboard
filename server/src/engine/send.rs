@@ -19,6 +19,10 @@ pub struct Outcome {
     /// Worth trying again: network errors, timeouts, 408, 425, 429 and 5xx.
     #[serde(skip)]
     pub retryable: bool,
+    /// The service certainly didn't take it: it was never reached, or it answered with an error.
+    /// After a timeout or a lost connection, it may have.
+    #[serde(skip)]
+    pub unsent: bool,
     pub http_status: Option<u16>,
     pub error: Option<String>,
     pub response: Option<String>,
@@ -468,8 +472,21 @@ fn explain(target: Target<'_>, outcome: &mut Outcome) {
         // Never "key used for another message", since the key has the request's hash in it.
         (Target::AgentMail(_), Some(409)) => {
             outcome.retryable = true;
+            outcome.unsent = false;
             outcome.error =
                 Some("HTTP 409: AgentMail is still working on an earlier attempt".into());
+        }
+        // The account's daily limit, reached by more than the emails counted here. Retrying within
+        // the day is no use, so the fallback takes over at once.
+        (Target::AgentMail(_), Some(429))
+            if outcome
+                .response
+                .as_deref()
+                .is_some_and(|r| r.to_lowercase().contains("daily send limit")) =>
+        {
+            outcome.retryable = false;
+            outcome.error =
+                Some("HTTP 429: the AgentMail account is at its daily send limit".into());
         }
         _ => {}
     }
@@ -484,6 +501,7 @@ fn failed(
     Outcome {
         ok: false,
         retryable,
+        unsent: true,
         http_status: None,
         error: Some(error),
         response: None,
@@ -536,7 +554,11 @@ async fn execute(
         Ok(r) => r,
         Err(e) => {
             let retryable = !e.is_builder();
-            return failed(started, describe(&e), retryable, Some(request));
+            let unsent = e.is_builder() || e.is_connect();
+            return Outcome {
+                unsent,
+                ..failed(started, describe(&e), retryable, Some(request))
+            };
         }
     };
     let status = response.status();
@@ -556,6 +578,7 @@ async fn execute(
     Outcome {
         ok,
         retryable: !ok && (status.is_server_error() || matches!(code, 408 | 425 | 429)),
+        unsent: !ok,
         http_status: Some(code),
         error: (!ok).then(|| format!("HTTP {status}")),
         response: (!text.is_empty()).then_some(text),
@@ -774,6 +797,23 @@ mod tests {
             outcome.http_status = Some(status);
             explain(target, &mut outcome);
             assert_eq!(outcome.retryable, retryable, "{target:?} {status}");
+        }
+    }
+
+    #[test]
+    fn agentmail_daily_limit_is_final() {
+        let t: AgentMailTarget =
+            serde_json::from_value(json!({"name": "Email", "inbox": "a@agentmail.to"})).unwrap();
+        for (message, retryable) in [
+            ("Daily send limit exceeded", false),
+            ("Too many requests", true),
+        ] {
+            let mut outcome = failed(Instant::now(), "HTTP 429".into(), true, None);
+            outcome.http_status = Some(429);
+            outcome.response = Some(json!({"message": message}).to_string());
+            explain(Target::AgentMail(&t), &mut outcome);
+            assert_eq!(outcome.retryable, retryable, "{message}");
+            assert!(outcome.unsent);
         }
     }
 

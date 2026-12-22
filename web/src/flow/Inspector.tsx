@@ -1,9 +1,11 @@
 // The side panel for the selected node: what it needs first, then what can stay as it is, folded up.
 
-import { useState, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import {
   api,
+  dailyLimitOf,
   describe,
+  FREE_DAILY_EMAILS,
   formatDate,
   formatDuration,
   isTarget,
@@ -43,6 +45,7 @@ import {
 } from "../ui";
 import { fields, needsValue, opsFor, parseValue, valueText, withField } from "./conditions";
 import { kindOf } from "./kinds";
+import { EmailCount, EmailUsageContext } from "./nodes";
 import { convertPreset, defaultQuietHours, randomTopic } from "./presets";
 import type { Problem } from "./problems";
 
@@ -554,7 +557,9 @@ function NtfyForm({ data, onChange }: Props & { data: NtfyData }) {
 
 // ---- Email target, through AgentMail ------------------------------------------------------------
 
-function AgentMailForm({ data, onChange }: Props & { data: AgentMailData }) {
+function AgentMailForm({ id, data, onChange }: Props & { data: AgentMailData }) {
+  const resetsAt = useContext(EmailUsageContext)?.resetsAt;
+  const limit = dailyLimitOf(data);
   const set = (patch: Partial<AgentMailData>) => onChange({ ...data, ...patch });
   return (
     <>
@@ -609,6 +614,32 @@ function AgentMailForm({ data, onChange }: Props & { data: AgentMailData }) {
           <option value="eu">EU (agentmail.eu)</option>
         </select>
       </Field>
+      <FieldSet
+        label="Emails a day"
+        help={
+          <>
+            {limit !== null && (
+              <>
+                At the limit, notifications go to whatever <Out name="fallback" /> is connected to, or fail if nothing is.{" "}
+              </>
+            )}
+            Each address counts as one email, tests count too, and targets with the same API key count together.
+            {resetsAt !== undefined &&
+              ` The count restarts at ${new Date(resetsAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })} (midnight UTC).`}
+          </>
+        }
+      >
+        <EmailCount id={id} data={data} />
+        <div>
+          <Switch
+            checked={limit !== null}
+            onChange={(on) => set({ dailyLimit: on ? FREE_DAILY_EMAILS : null })}
+            label="Stop at a daily limit"
+            help="AgentMail's free plan allows 100."
+          />
+        </div>
+        {limit !== null && <NumberInput label="Daily limit" value={limit} min={1} onChange={(dailyLimit) => set({ dailyLimit })} />}
+      </FieldSet>
     </>
   );
 }

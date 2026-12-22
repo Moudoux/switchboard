@@ -9,6 +9,7 @@
 //! `received` are routed again, and deliveries left `sending` are sent again.
 
 pub mod delivery;
+pub mod quota;
 pub mod router;
 pub mod send;
 
@@ -126,6 +127,9 @@ pub async fn cleanup(state: AppState) {
             .bind(now_ms())
             .execute(&state.db)
             .await;
+        if let Err(e) = quota::cleanup(&state.db).await {
+            tracing::error!("email count cleanup failed: {e}");
+        }
         if let Err(e) = cleanup_dedup(&state).await {
             tracing::error!("dedupe cleanup failed: {e}");
         }

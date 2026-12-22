@@ -2,6 +2,7 @@ import type {
   AgentMailData, AppriseData, DedupData, DiscordData, FilterData, GroupData, HttpData, MonitorData, NtfyData, QuietHours,
   RetryPolicy, SourceData, TargetData, TargetType,
 } from "../api";
+import { FREE_DAILY_EMAILS } from "../api";
 
 export const defaultRetry: RetryPolicy = {
   maxAttempts: 8,
@@ -60,6 +61,7 @@ export const newAgentMail = (): AgentMailData => ({
   inbox: "",
   to: [""],
   region: "us",
+  dailyLimit: FREE_DAILY_EMAILS,
 });
 
 export const newMonitor = (): MonitorData => ({

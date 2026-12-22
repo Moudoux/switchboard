@@ -27,6 +27,8 @@ import {
   delivers,
   describe,
   isTarget,
+  subscribe,
+  type EmailUsage,
   type Graph,
   type GraphNode,
   type GraphResponse,
@@ -37,7 +39,7 @@ import { ask, Callout, EmptyState, Icon, IconButton, toast, useDismiss } from ".
 import { Inspector } from "./Inspector";
 import { kindGroups, kindOf, type Kind } from "./kinds";
 import { tidy } from "./layout";
-import { edgeTypes, nodeTypes, ProblemsContext, wireColor } from "./nodes";
+import { edgeTypes, EmailUsageContext, nodeTypes, ProblemsContext, wireColor } from "./nodes";
 import { problemsOf, type Problem } from "./problems";
 
 type AnyNode = Node<Record<string, unknown>, NodeType>;
@@ -253,6 +255,44 @@ function Editor({ active, onDirty }: { active: boolean; onDirty: (dirty: boolean
     return () => window.removeEventListener("keydown", key);
   }, [active, dirty, undo, redo, setNodes, setEdges]);
 
+  // ---- Emails sent today ----
+  const [usage, setUsage] = useState<EmailUsage>();
+  const countsEmails = loaded?.graph.nodes.some((n) => n.type === "agentmail") ?? false;
+  const version = loaded?.version;
+  useEffect(() => {
+    if (!active || !countsEmails) return;
+    let stopped = false;
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    let newDay: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () =>
+      api<EmailUsage>("/api/email-usage")
+        .then((u) => {
+          if (stopped) return;
+          setUsage(u);
+          clearTimeout(newDay);
+          newDay = setTimeout(refresh, Math.max(0, u.resetsAt - Date.now()) + 1000);
+        })
+        .catch(() => {});
+    refresh();
+    // Events come in bursts; also refresh whenever the connection is back, for what was missed.
+    const soon = () => {
+      pending ??= setTimeout(() => {
+        pending = undefined;
+        refresh();
+      }, 500);
+    };
+    const stop = subscribe(
+      (e) => e.kind === "usage" && soon(),
+      (up) => up && soon(),
+    );
+    return () => {
+      stopped = true;
+      stop();
+      clearTimeout(pending);
+      clearTimeout(newDay);
+    };
+  }, [active, countsEmails, version]);
+
   // ---- Problems ----
   const problems = useMemo(
     () =>
@@ -448,102 +488,104 @@ function Editor({ active, onDirty }: { active: boolean; onDirty: (dirty: boolean
             <IconButton icon="close" label="Dismiss" onClick={() => setError(undefined)} />
           </div>
         )}
-        <div className="flow-body">
-          <div
-            className="canvas"
-            ref={canvas}
-            onDragOver={(e) => {
-              if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
-              e.preventDefault();
-              e.dataTransfer.dropEffect = "copy";
-            }}
-            onDrop={(e) => {
-              const type = e.dataTransfer.getData(DRAG_TYPE);
-              if (!type || !loaded) return;
-              e.preventDefault();
-              const p = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
-              add(kindOf(type as NodeType), { x: p.x - 115, y: p.y - 30 });
-            }}
-          >
-            <ProblemsContext value={problems}>
-              <ReactFlow
-                nodes={nodes}
-                edges={edges}
-                nodeTypes={nodeTypes}
-                edgeTypes={edgeTypes}
-                onNodesChange={(changes) => {
-                  if (!dragging.current && changes.getByType("position").length > 0) record("nudge");
-                  onNodesChange(changes);
-                }}
-                onEdgesChange={onEdgesChange}
-                onNodeDragStart={() => {
-                  dragging.current = true;
-                  record();
-                }}
-                onNodeDragStop={() => (dragging.current = false)}
-                onSelectionDragStart={() => {
-                  dragging.current = true;
-                  record();
-                }}
-                onSelectionDragStop={() => (dragging.current = false)}
-                onBeforeDelete={async ({ nodes: gone }) => {
-                  record();
-                  if (gone.length)
-                    toast(gone.length === 1 ? `Deleted "${gone[0].data.name}".` : `Deleted ${gone.length} nodes.`, {
-                      kind: "info",
-                      action: { label: "Undo", run: undo },
-                    });
-                  return true;
-                }}
-                onConnect={(c) => connect({ source: c.source, target: c.target, sourceHandle: c.sourceHandle ?? null })}
-                onConnectEnd={onConnectEnd}
-                isValidConnection={isValidConnection}
-                connectionRadius={28}
-                selectNodesOnDrag={false}
-                deleteKeyCode={active ? ["Backspace", "Delete"] : null}
-                minZoom={0.2}
-                fitView
-                fitViewOptions={fitOptions}
-                proOptions={{ hideAttribution: true }}
-              >
-                <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="var(--grid)" />
-                <Controls showInteractive={false} fitViewOptions={fitOptions} />
-                {nodes.length > 0 && !selectedNode && (
-                  <MiniMap pannable zoomable nodeColor={(n) => `var(--kind-${n.type})`} maskColor="var(--minimap-mask)" />
-                )}
-              </ReactFlow>
-            </ProblemsContext>
-            {looseEnd && (
-              <LooseEndMenu
-                end={looseEnd}
-                type={typeOf(looseEnd.node)!}
-                canvas={canvas.current!}
-                onPick={addAtLooseEnd}
-                onClose={() => setLooseEnd(undefined)}
+        <EmailUsageContext value={usage}>
+          <div className="flow-body">
+            <div
+              className="canvas"
+              ref={canvas}
+              onDragOver={(e) => {
+                if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "copy";
+              }}
+              onDrop={(e) => {
+                const type = e.dataTransfer.getData(DRAG_TYPE);
+                if (!type || !loaded) return;
+                e.preventDefault();
+                const p = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+                add(kindOf(type as NodeType), { x: p.x - 115, y: p.y - 30 });
+              }}
+            >
+              <ProblemsContext value={problems}>
+                <ReactFlow
+                  nodes={nodes}
+                  edges={edges}
+                  nodeTypes={nodeTypes}
+                  edgeTypes={edgeTypes}
+                  onNodesChange={(changes) => {
+                    if (!dragging.current && changes.getByType("position").length > 0) record("nudge");
+                    onNodesChange(changes);
+                  }}
+                  onEdgesChange={onEdgesChange}
+                  onNodeDragStart={() => {
+                    dragging.current = true;
+                    record();
+                  }}
+                  onNodeDragStop={() => (dragging.current = false)}
+                  onSelectionDragStart={() => {
+                    dragging.current = true;
+                    record();
+                  }}
+                  onSelectionDragStop={() => (dragging.current = false)}
+                  onBeforeDelete={async ({ nodes: gone }) => {
+                    record();
+                    if (gone.length)
+                      toast(gone.length === 1 ? `Deleted "${gone[0].data.name}".` : `Deleted ${gone.length} nodes.`, {
+                        kind: "info",
+                        action: { label: "Undo", run: undo },
+                      });
+                    return true;
+                  }}
+                  onConnect={(c) => connect({ source: c.source, target: c.target, sourceHandle: c.sourceHandle ?? null })}
+                  onConnectEnd={onConnectEnd}
+                  isValidConnection={isValidConnection}
+                  connectionRadius={28}
+                  selectNodesOnDrag={false}
+                  deleteKeyCode={active ? ["Backspace", "Delete"] : null}
+                  minZoom={0.2}
+                  fitView
+                  fitViewOptions={fitOptions}
+                  proOptions={{ hideAttribution: true }}
+                >
+                  <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="var(--grid)" />
+                  <Controls showInteractive={false} fitViewOptions={fitOptions} />
+                  {nodes.length > 0 && !selectedNode && (
+                    <MiniMap pannable zoomable nodeColor={(n) => `var(--kind-${n.type})`} maskColor="var(--minimap-mask)" />
+                  )}
+                </ReactFlow>
+              </ProblemsContext>
+              {looseEnd && (
+                <LooseEndMenu
+                  end={looseEnd}
+                  type={typeOf(looseEnd.node)!}
+                  canvas={canvas.current!}
+                  onPick={addAtLooseEnd}
+                  onClose={() => setLooseEnd(undefined)}
+                />
+              )}
+              {loaded && nodes.length === 0 && <GettingStarted onAdd={() => add(kindOf("source"))} />}
+            </div>
+            {selectedNode && (
+              <Inspector
+                key={selectedNode.id}
+                id={selectedNode.id}
+                type={selectedNode.type as NodeType}
+                data={selectedNode.data as never}
+                saved={loaded?.graph.nodes.some((n) => n.id === selectedNode.id) ?? false}
+                token={loaded?.tokens[selectedNode.id]}
+                problems={problems.get(selectedNode.id) ?? []}
+                sourceNames={nodes.filter((n) => n.type === "source").map((n) => String(n.data.name))}
+                onChange={(data) => update(selectedNode.id, { data: data as unknown as Record<string, unknown> }, `edit ${selectedNode.id}`)}
+                onReplace={(type, data) => update(selectedNode.id, { type, data: data as unknown as Record<string, unknown> })}
+                onDuplicate={() => duplicate(selectedNode)}
+                onDelete={() => flow.deleteElements({ nodes: [{ id: selectedNode.id }] })}
+                onClose={() => setNodes(deselect)}
+                onSave={save}
+                onTokenCreated={refreshTokens}
               />
             )}
-            {loaded && nodes.length === 0 && <GettingStarted onAdd={() => add(kindOf("source"))} />}
           </div>
-          {selectedNode && (
-            <Inspector
-              key={selectedNode.id}
-              id={selectedNode.id}
-              type={selectedNode.type as NodeType}
-              data={selectedNode.data as never}
-              saved={loaded?.graph.nodes.some((n) => n.id === selectedNode.id) ?? false}
-              token={loaded?.tokens[selectedNode.id]}
-              problems={problems.get(selectedNode.id) ?? []}
-              sourceNames={nodes.filter((n) => n.type === "source").map((n) => String(n.data.name))}
-              onChange={(data) => update(selectedNode.id, { data: data as unknown as Record<string, unknown> }, `edit ${selectedNode.id}`)}
-              onReplace={(type, data) => update(selectedNode.id, { type, data: data as unknown as Record<string, unknown> })}
-              onDuplicate={() => duplicate(selectedNode)}
-              onDelete={() => flow.deleteElements({ nodes: [{ id: selectedNode.id }] })}
-              onClose={() => setNodes(deselect)}
-              onSave={save}
-              onTokenCreated={refreshTokens}
-            />
-          )}
-        </div>
+        </EmailUsageContext>
       </div>
     </div>
   );

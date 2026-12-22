@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::send;
+use super::quota::{self, Sent};
 use crate::graph::RetryPolicy;
 use crate::notification::Notification;
 use crate::state::AppState;
@@ -97,7 +97,7 @@ async fn attempt(state: AppState, id: String, _permit: OwnedSemaphorePermit) {
     state.wake.notify_one();
 }
 
-async fn attempt_inner(state: &AppState, id: &str) -> sqlx::Result<()> {
+pub(crate) async fn attempt_inner(state: &AppState, id: &str) -> sqlx::Result<()> {
     let d: Delivery = sqlx::query_as("SELECT * FROM deliveries WHERE id = ?")
         .bind(id)
         .fetch_one(&state.db)
@@ -120,7 +120,28 @@ async fn attempt_inner(state: &AppState, id: &str) -> sqlx::Result<()> {
         )
         .await;
     };
-    let outcome = send::send(&state.http, target, &n, &d.id).await;
+    let outcome = match quota::send(state, &d.target_id, target, &n, &d.id).await? {
+        Sent::Tried(outcome) => outcome,
+        // Not an attempt, and waiting for the next day would be too late: the fallback takes over.
+        Sent::AtLimit(why) => {
+            let fallbacks = graph.fallbacks(&d.target_id);
+            tracing::warn!(
+                notification = d.notification_id,
+                target = target.name(),
+                fallbacks = fallbacks.len(),
+                "{why}"
+            );
+            return finish(
+                state,
+                &d,
+                "failed",
+                Some(&why),
+                &fallbacks,
+                Some(n.priority),
+            )
+            .await;
+        }
+    };
     let retry = target.retry();
 
     sqlx::query(
