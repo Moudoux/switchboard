@@ -311,7 +311,8 @@ pub fn render_agentmail(
 /// The email as a rounded card: source and priority, title, body, a button for the link, and tags.
 ///
 /// Mail apps support little of HTML and CSS, hence the tables and inline styles. The `<style>` only
-/// adds dark mode where it's understood. Outlook on Windows shows the corners square.
+/// adds dark mode where it's understood. Outlook on Windows shows the corners square. There's no page
+/// background: the card sits on the mail app's own.
 fn email_html(n: &Notification, link: Option<&str>) -> String {
     let (priority, colour) = EMAIL_PRIORITIES[n.priority.clamp(1, 5) as usize - 1];
     let mut rows = format!(
@@ -364,11 +365,11 @@ fn email_html(n: &Notification, link: Option<&str>) -> String {
         r#"<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark">
 <style>@media (prefers-color-scheme: dark) {{
-.page {{ background:#111318 !important }} .card {{ background:#1c1f26 !important; border-color:#2e3340 !important }}
+.card {{ background:#1c1f26 !important; border-color:#2e3340 !important }}
 .title {{ color:#f3f4f6 !important }} .text {{ color:#d1d5db !important }} .muted {{ color:#9ca3af !important }}
 .tag {{ background:#2a2f3a !important; color:#c3c8d4 !important }} }}</style></head>
-<body class="page" style="margin:0;padding:0;background:#f3f4f6">
-<table role="presentation" class="page" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6"><tr><td align="center" style="padding:32px 16px">
+<body style="margin:0;padding:0">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
 <table role="presentation" class="card" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #e5e7eb;border-radius:16px;border-collapse:separate;text-align:left;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
 {rows}<tr><td style="height:24px;line-height:24px;font-size:0">&nbsp;</td></tr>
 </table></td></tr></table></body></html>
