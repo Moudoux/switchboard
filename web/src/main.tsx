@@ -60,7 +60,7 @@ function App() {
   }, [page, signedIn, dirty]);
 
   if (!status) return unreachable ? <Unreachable onRetry={check} /> : null;
-  if (enrollToken) return <Enroll token={enrollToken} sso={status.sso} onDone={check} />;
+  if (enrollToken) return unreachable ? <Unreachable onRetry={check} /> : <Enroll token={enrollToken} sso={status.sso} onDone={check} />;
 
   const go = (e: MouseEvent, p: (typeof pages)[number]) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -94,7 +94,11 @@ function App() {
     <>
       {!signedIn && (
         <div className="auth-layer">
-          <SignIn status={status} ssoResult={ssoResult} unsaved={editorOpen && dirty} onDone={check} />
+          {unreachable ? (
+            <Unreachable onRetry={check} />
+          ) : (
+            <SignIn status={status} ssoResult={ssoResult} unsaved={editorOpen && dirty} onDone={check} />
+          )}
         </div>
       )}
       {(signedIn || editorOpen) && (

@@ -22,8 +22,9 @@ pub async fn notify(
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim)
+        .and_then(|v| v.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim())
         .ok_or_else(|| {
             ApiError::unauthorized("send the source's token as `Authorization: Bearer <token>`")
         })?;
@@ -85,23 +86,28 @@ fn parse(headers: &HeaderMap, body: &[u8]) -> ApiResult<Input> {
     if content_type.starts_with("text/plain") {
         let text =
             std::str::from_utf8(body).map_err(|_| ApiError::bad_request("the body isn't UTF-8"))?;
+        // `to_str` takes ASCII only, and curl sends a title such as "Värme på" as UTF-8.
         let header = |name: &str| {
             headers
                 .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string)
+                .map(|v| {
+                    String::from_utf8(v.as_bytes().to_vec()).map_err(|_| {
+                        ApiError::bad_request(format!("the {name} header isn't UTF-8"))
+                    })
+                })
+                .transpose()
         };
         return Ok(Input {
-            title: header("title"),
+            title: header("title")?,
             body: Some(text.to_string()),
-            priority: header("priority")
+            priority: header("priority")?
                 .map(|p| {
                     p.trim()
                         .parse()
                         .map_err(|_| ApiError::bad_request("Priority must be 1 to 5"))
                 })
                 .transpose()?,
-            tags: header("tags")
+            tags: header("tags")?
                 .map(|t| {
                     t.split(',')
                         .map(|s| s.trim().to_string())
@@ -109,11 +115,39 @@ fn parse(headers: &HeaderMap, body: &[u8]) -> ApiResult<Input> {
                         .collect()
                 })
                 .unwrap_or_default(),
-            url: header("url"),
-            icon: header("icon"),
+            url: header("url")?,
+            icon: header("icon")?,
             data: Default::default(),
         });
     }
     serde_json::from_slice(body)
         .map_err(|e| ApiError::bad_request(format!("invalid notification: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::HeaderValue;
+
+    use super::*;
+
+    #[test]
+    fn plain_text_headers_are_utf8() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        headers.insert(
+            "title",
+            HeaderValue::from_bytes("Värme på".as_bytes()).unwrap(),
+        );
+        headers.insert("tags", HeaderValue::from_static("a, ,b"));
+        let input = parse(&headers, "21 °C".as_bytes()).unwrap();
+        assert_eq!(input.title.as_deref(), Some("Värme på"));
+        assert_eq!(input.body.as_deref(), Some("21 °C"));
+        assert_eq!(input.tags, ["a", "b"]);
+
+        headers.insert("title", HeaderValue::from_bytes(b"V\xe4rme").unwrap());
+        assert!(parse(&headers, b"x").is_err(), "refused, not dropped");
+    }
 }

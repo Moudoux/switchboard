@@ -180,7 +180,9 @@ pub(crate) async fn attempt_inner(state: &AppState, id: &str) -> sqlx::Result<()
     if outcome.retryable
         && let Some(delay) = retry_delay(retry, attempts, outcome.retry_after)
         && now + delay as i64
-            <= d.held_until.unwrap_or(d.created_at) + retry.give_up_after_secs as i64 * 1000
+            <= d.held_until
+                .unwrap_or(d.created_at)
+                .saturating_add(give_up_after_ms(retry))
     {
         tracing::warn!(
             notification = d.notification_id,
@@ -234,7 +236,7 @@ async fn finish(
     priority: Option<i64>,
 ) -> sqlx::Result<()> {
     let now = now_ms();
-    let mut tx = state.db.begin().await?;
+    let mut tx = crate::db::begin_write(&state.db).await?;
     sqlx::query(
         "UPDATE deliveries SET status = ?, attempts = ?, last_error = COALESCE(?, last_error), updated_at = ?, finished_at = ? WHERE id = ?",
     )
@@ -258,6 +260,10 @@ async fn finish(
     tx.commit().await?;
     state.emit("delivery", &d.notification_id);
     Ok(())
+}
+
+fn give_up_after_ms(policy: &RetryPolicy) -> i64 {
+    i64::try_from(policy.give_up_after_secs.saturating_mul(1000)).unwrap_or(i64::MAX)
 }
 
 /// Milliseconds until the next attempt after `attempts` attempts, or None when they're used up.
@@ -295,5 +301,11 @@ mod tests {
         assert!((24_000..=36_000).contains(&d3), "capped at 30 s ± jitter");
         assert_eq!(retry_delay(&p, 4, None), None);
         assert!(retry_delay(&p, 1, Some(Duration::from_secs(120))).unwrap() >= 120_000);
+        assert_eq!(give_up_after_ms(&p), 3_600_000);
+        let forever = RetryPolicy {
+            give_up_after_secs: u64::MAX,
+            ..p
+        };
+        assert_eq!(give_up_after_ms(&forever), i64::MAX);
     }
 }

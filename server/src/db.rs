@@ -28,6 +28,13 @@ pub async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
     Ok(pool)
 }
 
+/// Starts a transaction that takes the write lock at once. A plain `begin()` that reads first and
+/// writes later fails with SQLITE_BUSY_SNAPSHOT, without waiting for the busy timeout, when another
+/// connection commits in between.
+pub async fn begin_write(db: &SqlitePool) -> sqlx::Result<sqlx::SqliteTransaction<'static>> {
+    db.begin_with("BEGIN IMMEDIATE").await
+}
+
 /// The newest saved graph, as the GUI sent it, with its version; an empty graph before the first save.
 pub async fn load_graph(
     db: impl sqlx::SqliteExecutor<'_>,

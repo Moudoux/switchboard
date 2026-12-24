@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Serialize;
 use sqlx::SqlitePool;
-use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 use webauthn_rs::Webauthn;
 
 use crate::api::auth::Ceremony;
@@ -32,6 +32,9 @@ pub struct Inner {
     /// Wakes the delivery worker when a delivery becomes due or a slot frees up.
     pub wake: Notify,
     pub events: broadcast::Sender<Event>,
+    /// Set when the server is told to stop, to end the event streams: they never end by
+    /// themselves, and the server waits for open connections before it stops.
+    pub stopping: watch::Sender<bool>,
     pub webauthn: Webauthn,
     /// Passkey sign-ins and registrations in progress, by ceremony id.
     pub ceremonies: Mutex<HashMap<String, Ceremony>>,
@@ -72,6 +75,7 @@ impl AppState {
             route_tx,
             wake: Notify::new(),
             events: broadcast::channel(256).0,
+            stopping: watch::Sender::new(false),
             webauthn,
             ceremonies: Mutex::new(HashMap::new()),
             oidc,

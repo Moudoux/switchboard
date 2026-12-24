@@ -111,6 +111,17 @@ The same baseline as CashPulse, Ferrofluid, Tidemark and Driftwatch.
 - **Errors:** a server that can't be reached says so, instead of showing the sign-in page or a JSON parse error. `problems.ts` now also catches icon URLs, unnamed headers, quiet hours without days, Apprise keys and names Discord refuses.
 - **Checked** in headless Chromium with a scripted tour: 320, 390, 844×390, 900, 1024 (touch), 1280 and 1440 px, in light and dark. **Not verified:** a real phone, and Safari.
 
+### Review fixes (2026-12-24, not released yet)
+
+- **Transactions** start with `db::begin_write` (`BEGIN IMMEDIATE`). A plain `begin()` that read first failed with SQLITE_BUSY_SNAPSHOT when another connection committed in between, which could leave a notification unrouted until a restart. Use it for every transaction that writes.
+- **Fallbacks** work again after **Try again** and **Send again**: only targets that got a delivery since the start of the failing chain are skipped, not every target the notification ever went to.
+- **Send again** with no matching target leaves the notification's status alone (it used to become "No route"), and an unknown id is a 404.
+- **Stopping** ends the `/api/events` streams (`AppState::stopping`). An open GUI used to keep the server from stopping.
+- **Deliveries:** `Retry-After: nan` no longer panics, only the start of a target's answer is read, and a huge give-up time can't overflow.
+- **Smaller:** search takes `%` and `_` literally, "is" ignores case beyond ASCII, plain-text headers may be UTF-8, `Bearer` in any case, and passkey ceremonies are capped at 1,000 like single sign-on's.
+- **GUI:** errors name the real cause (only 502 to 504 mean unreachable), a notification is called deleted only on a 404, **Undo** on the delete message brings back what was deleted even after other changes, and a failed status check after signing in or out says so.
+- **Checked:** `just check`'s commands, stopping with an open event stream, and the GUI changes in headless Chromium.
+
 ## Next steps, in order
 
 0. **Check 0.2.0 by hand once loopback works:** add a dedupe node and an Apprise target in the GUI, turn on quiet hours, and look at the inspector, the node cards and the history filter in light and dark mode. Run an Apprise API container (`caronc/apprise`) and use **Send a test notification** with an `ntfy://` URL.

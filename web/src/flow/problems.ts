@@ -48,10 +48,9 @@ export function problemsOf(node: Node, edges: Edge[], hasToken: boolean): Proble
     case "filter":
       for (const c of (data as FilterData).conditions) {
         if (!c.field || c.field === "data.") error("Fill in which data field a condition looks at.");
-        else if (needsValue(c.op) && valueText(c.value).trim() === "") {
-          if (["gt", "gte", "lt", "lte"].includes(c.op)) error(`Fill in a number for the ${fieldName(c.field)} condition.`);
-          else hint(`The ${fieldName(c.field)} condition has no value to compare with.`);
-        }
+        else if (["gt", "gte", "lt", "lte"].includes(c.op)) {
+          if (typeof c.value !== "number") error(`Fill in a number for the ${fieldName(c.field)} condition.`);
+        } else if (needsValue(c.op) && valueText(c.value).trim() === "") hint(`The ${fieldName(c.field)} condition has no value to compare with.`);
       }
       break;
     case "dedup":
@@ -60,6 +59,7 @@ export function problemsOf(node: Node, edges: Edge[], hasToken: boolean): Proble
     case "discord":
       if (!isUrl((data as DiscordData).webhookUrl)) error("Paste the channel's webhook URL.");
       if (/discord|clyde/i.test((data as DiscordData).username)) error('Discord refuses names with "discord" or "clyde" in them. Change what it posts as.');
+      if ([...(data as DiscordData).username.trim()].length > 80) error("Discord takes a name of at most 80 characters.");
       break;
     case "ntfy": {
       const d = data as NtfyData;

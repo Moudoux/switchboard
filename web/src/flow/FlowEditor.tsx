@@ -145,6 +145,22 @@ function Editor({ active, onDirty }: { active: boolean; onDirty: (dirty: boolean
   );
   const undo = useCallback(() => step(past, future), [step]);
   const redo = useCallback(() => step(future, past), [step]);
+  /** Brings back deleted nodes and edges, keeping any change made since. */
+  const restore = (gone: Snapshot, deletion: Snapshot | undefined) => {
+    if (deletion && past.current.at(-1) === deletion) return undo();
+    const now = latest.current;
+    const nodesBack = gone.nodes.filter((n) => !now.nodes.some((x) => x.id === n.id));
+    if (!nodesBack.length) return;
+    const all = [...now.nodes, ...nodesBack];
+    const edgesBack = gone.edges.filter(
+      (e) =>
+        [e.source, e.target].every((id) => all.some((n) => n.id === id)) &&
+        !now.edges.some((x) => x.source === e.source && x.target === e.target && x.sourceHandle === e.sourceHandle),
+    );
+    record();
+    setNodes(all);
+    setEdges([...now.edges, ...edgesBack]);
+  };
 
   // ---- Loading and saving ----
   const load = useCallback(async () => {
@@ -561,12 +577,13 @@ function Editor({ active, onDirty }: { active: boolean; onDirty: (dirty: boolean
                     record();
                   }}
                   onSelectionDragStop={() => (dragging.current = false)}
-                  onBeforeDelete={async ({ nodes: gone }) => {
+                  onBeforeDelete={async ({ nodes: gone, edges: goneEdges }) => {
                     record();
+                    const deletion = past.current.at(-1);
                     if (gone.length)
                       toast(gone.length === 1 ? `Deleted "${gone[0].data.name}".` : `Deleted ${gone.length} nodes.`, {
                         kind: "info",
-                        action: { label: "Undo", run: undo },
+                        action: { label: "Undo", run: () => restore({ nodes: gone, edges: goneEdges }, deletion) },
                       });
                     return true;
                   }}

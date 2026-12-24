@@ -25,18 +25,27 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
   } catch {
     throw new Error("the server can't be reached");
   }
-  // A proxy in front of the server answers with a page of its own when the server is down.
   let body;
   try {
     body = text ? JSON.parse(text) : null;
   } catch {
-    throw new ApiError(res.ok ? "the server's answer couldn't be read" : `the server can't be reached (HTTP ${res.status})`, res.status);
+    throw new ApiError(res.ok ? "the server's answer couldn't be read" : plainError(res.status, text), res.status);
   }
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new Event("signed-out"));
     throw new ApiError(body?.error ?? `HTTP ${res.status}`, res.status, body?.details ?? []);
   }
   return body as T;
+}
+
+/** An error answer that isn't the server's usual JSON. */
+function plainError(status: number, text: string): string {
+  // A proxy in front of the server answers with a page of its own when the server is down.
+  if ([502, 503, 504].includes(status)) return `the server can't be reached (HTTP ${status})`;
+  if (status === 413) return "it's too large for the server";
+  // The web framework's own refusals are one line of plain text.
+  const line = text.trim();
+  return line && line.length <= 200 && !/[<\n]/.test(line) ? `${line} (HTTP ${status})` : `HTTP ${status}`;
 }
 
 // ---- Graph -------------------------------------------------------------------------------------

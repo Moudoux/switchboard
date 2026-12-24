@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   api,
+  ApiError,
   describe,
   formatMs,
   formatTime,
@@ -357,14 +358,14 @@ const isHttp = (url: string) => /^https?:\/\//i.test(url.trim());
 
 function Detail({ id, tick, onSelect }: { id: string; tick: number; onSelect: (id: string | undefined) => void }) {
   const [n, setN] = useState<NotificationDetail>();
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<{ text: string; gone: boolean }>();
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     try {
       setN(await api<NotificationDetail>(`/api/notifications/${encodeURIComponent(id)}`));
       setError(undefined);
     } catch (e) {
-      setError(describe(e));
+      setError({ text: describe(e), gone: e instanceof ApiError && e.status === 404 });
     }
   }, [id]);
   useEffect(() => void load(), [load, tick]);
@@ -378,7 +379,18 @@ function Detail({ id, tick, onSelect }: { id: string; tick: number; onSelect: (i
     return (
       <div className="detail">
         {back}
-        <Callout kind="error">Couldn't open this notification: {error}. It may have been deleted since.</Callout>
+        <Callout kind="error">
+          {error.gone ? (
+            "This notification has been deleted."
+          ) : (
+            <>
+              Couldn't open this notification: {error.text}.{" "}
+              <button type="button" className="link" onClick={() => void load()}>
+                Try again
+              </button>
+            </>
+          )}
+        </Callout>
       </div>
     );
   if (!n) return null;

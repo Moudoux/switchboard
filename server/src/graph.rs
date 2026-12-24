@@ -959,7 +959,7 @@ fn as_number(v: &Value) -> Option<f64> {
 fn loosely_equal(a: &Value, b: &Value) -> bool {
     match (as_number(a), as_number(b)) {
         (Some(x), Some(y)) if !a.is_string() || !b.is_string() => x == y,
-        _ => as_text(a).eq_ignore_ascii_case(&as_text(b)),
+        _ => as_text(a).to_lowercase() == as_text(b).to_lowercase(),
     }
 }
 
@@ -1043,6 +1043,7 @@ mod tests {
         assert!(c("title", Op::Contains, json!("finished")));
         assert!(c("title", Op::Matches, json!("^Print")));
         assert!(c("data.printer.bed", Op::Eq, json!(80)));
+        assert!(loosely_equal(&json!("Värme"), &json!("VÄRME")));
         assert!(c("data.printer.bed", Op::Gte, json!(70)));
         assert!(c("data.nozzle", Op::NotExists, Value::Null));
         assert!(c("source", Op::Eq, json!("tramline")));
