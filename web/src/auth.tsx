@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { browserSupportsWebAuthn, startAuthentication, startRegistration } from "@simplewebauthn/browser";
-import { api, ApiError } from "./api";
+import { api, sentence } from "./api";
 import { Callout, CopyButton, Field, Icon } from "./ui";
 
 type Options = { ceremony: string; options: { publicKey: any } };
@@ -72,14 +72,25 @@ export function describeSso(code: string): { ok: boolean; text: string } {
 }
 
 export function describeError(e: unknown): string {
-  if (e instanceof ApiError) return e.message;
   if (e instanceof Error) {
     if (e.name === "NotAllowedError") return "The passkey prompt was closed or timed out. Try again when you're ready.";
     if (e.name === "InvalidStateError") return "This device already has a passkey for Switchboard.";
     if (e.name === "SecurityError") return "Passkeys only work over HTTPS with a trusted certificate, or on localhost.";
-    return e.message;
+    return sentence(e.message);
   }
   return String(e);
+}
+
+/** Shown instead of the sign-in page when the server didn't say who's signed in. */
+export function Unreachable({ onRetry }: { onRetry: () => void }) {
+  return (
+    <Shell title="Can't reach Switchboard">
+      <p className="muted">The server isn't answering. It may be restarting, or your device may be offline.</p>
+      <button type="button" className="primary wide" onClick={onRetry}>
+        <Icon name="refresh" /> Try again
+      </button>
+    </Shell>
+  );
 }
 
 export function Brand() {

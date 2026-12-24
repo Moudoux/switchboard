@@ -1,4 +1,4 @@
-# Next session (updated 2026-12-22)
+# Next session (updated 2026-12-24)
 
 ## State
 
@@ -103,6 +103,24 @@ The same baseline as CashPulse, Ferrofluid, Tidemark and Driftwatch.
 - **From AgentMail's docs** (`/knowledge-base/rate-limits.md`, `/knowledge-base/agent-sign-up-limits.md`): the limit is per account, each recipient is one email, and the refusal is a 429 with `Daily send limit exceeded`, which is now final instead of retried. When its day starts isn't documented; we use midnight UTC.
 - **GUI:** `GET /api/email-usage`, refreshed on the `usage` event, shown on the card and in the side panel.
 - **Not verified:** against the real AgentMail, including the text of its 429.
+
+### GUI consistency and phones (2026-12-24, not released yet)
+
+- **Phones:** the toolbar fits down to 320 px (it used to push Save off the screen as soon as there were changes), page names show under their icons, and an **Add** button with names and hints stands in for the icon-only palette on small and touch screens. A graph that would be too small to read when fitted starts at its left end at a readable zoom (`showGraph` in `FlowEditor.tsx`). Touch targets are at least 36 px, and every field is 16 px, so iOS doesn't zoom in on focus.
+- **History:** `/api/notifications` also counts `retrying` deliveries (tried at least once), so the list no longer says "Sending" for a retry.
+- **Errors:** a server that can't be reached says so, instead of showing the sign-in page or a JSON parse error. `problems.ts` now also catches icon URLs, unnamed headers, quiet hours without days, Apprise keys and names Discord refuses.
+- **Checked** in headless Chromium with a scripted tour: 320, 390, 844×390, 900, 1024 (touch), 1280 and 1440 px, in light and dark. **Not verified:** a real phone, and Safari.
+
+### Review fixes (2026-12-24, not released yet)
+
+- **Transactions** start with `db::begin_write` (`BEGIN IMMEDIATE`). A plain `begin()` that read first failed with SQLITE_BUSY_SNAPSHOT when another connection committed in between, which could leave a notification unrouted until a restart. Use it for every transaction that writes.
+- **Fallbacks** work again after **Try again** and **Send again**: only targets that got a delivery since the start of the failing chain are skipped, not every target the notification ever went to.
+- **Send again** with no matching target leaves the notification's status alone (it used to become "No route"), and an unknown id is a 404.
+- **Stopping** ends the `/api/events` streams (`AppState::stopping`). An open GUI used to keep the server from stopping.
+- **Deliveries:** `Retry-After: nan` no longer panics, only the start of a target's answer is read, and a huge give-up time can't overflow.
+- **Smaller:** search takes `%` and `_` literally, "is" ignores case beyond ASCII, plain-text headers may be UTF-8, `Bearer` in any case, and passkey ceremonies are capped at 1,000 like single sign-on's.
+- **GUI:** errors name the real cause (only 502 to 504 mean unreachable), a notification is called deleted only on a 404, **Undo** on the delete message brings back what was deleted even after other changes, and a failed status check after signing in or out says so.
+- **Checked:** `just check`'s commands, stopping with an open event stream, and the GUI changes in headless Chromium.
 
 ## Next steps, in order
 

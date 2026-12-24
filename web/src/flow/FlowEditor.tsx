@@ -11,6 +11,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
+  useNodesInitialized,
   useNodesState,
   useReactFlow,
   type Connection,
@@ -48,6 +49,9 @@ type Snapshot = { nodes: AnyNode[]; edges: Edge[] };
 type LooseEnd = { at: XYPosition; node: string; handle: string | null; dir: "source" | "target" };
 
 const fitOptions = { maxZoom: 1.1, padding: "40px" } as const;
+/** On a canvas narrower than this, fitting the whole graph would make it too small to read. */
+const NARROW = 640;
+const READABLE_ZOOM = 0.7;
 const DRAG_TYPE = "application/x-switchboard-node";
 
 /** Whether the server takes this connection. The same rules as `Graph::validate`; change them together. */
@@ -141,6 +145,22 @@ function Editor({ active, onDirty }: { active: boolean; onDirty: (dirty: boolean
   );
   const undo = useCallback(() => step(past, future), [step]);
   const redo = useCallback(() => step(future, past), [step]);
+  /** Brings back deleted nodes and edges, keeping any change made since. */
+  const restore = (gone: Snapshot, deletion: Snapshot | undefined) => {
+    if (deletion && past.current.at(-1) === deletion) return undo();
+    const now = latest.current;
+    const nodesBack = gone.nodes.filter((n) => !now.nodes.some((x) => x.id === n.id));
+    if (!nodesBack.length) return;
+    const all = [...now.nodes, ...nodesBack];
+    const edgesBack = gone.edges.filter(
+      (e) =>
+        [e.source, e.target].every((id) => all.some((n) => n.id === id)) &&
+        !now.edges.some((x) => x.source === e.source && x.target === e.target && x.sourceHandle === e.sourceHandle),
+    );
+    record();
+    setNodes(all);
+    setEdges([...now.edges, ...edgesBack]);
+  };
 
   // ---- Loading and saving ----
   const load = useCallback(async () => {
@@ -254,6 +274,35 @@ function Editor({ active, onDirty }: { active: boolean; onDirty: (dirty: boolean
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [active, dirty, undo, redo, setNodes, setEdges]);
+
+  // ---- What's in view ----
+  /** Shows the whole graph, or on a phone its start at a size that can be read. */
+  const showGraph = useCallback(
+    (duration = 0) => {
+      const box = canvas.current?.getBoundingClientRect();
+      const all = flow.getNodes();
+      if (!box || !all.length) return;
+      const bounds = flow.getNodesBounds(all);
+      const margin = 20;
+      const fits = Math.min((box.width - 2 * margin) / bounds.width, (box.height - 2 * margin) / bounds.height);
+      if (box.width >= NARROW || fits >= READABLE_ZOOM) {
+        flow.fitView({ ...fitOptions, duration });
+        return;
+      }
+      const zoom = READABLE_ZOOM;
+      const place = (start: number, size: number, room: number) =>
+        size * zoom <= room - 2 * margin ? (room - size * zoom) / 2 - start * zoom : margin - start * zoom;
+      flow.setViewport({ zoom, x: place(bounds.x, bounds.width, box.width), y: place(bounds.y, bounds.height, box.height) }, { duration });
+    },
+    [flow],
+  );
+  const measured = useNodesInitialized();
+  const shown = useRef(false);
+  useEffect(() => {
+    if (!measured || shown.current) return;
+    shown.current = true;
+    showGraph();
+  }, [measured, showGraph]);
 
   // ---- Emails sent today ----
   const [usage, setUsage] = useState<EmailUsage>();
@@ -445,11 +494,12 @@ function Editor({ active, onDirty }: { active: boolean; onDirty: (dirty: boolean
             type="button"
             className="ghost"
             disabled={nodes.length < 2}
-            title="Line the nodes up in columns"
+            title="Tidy up: line the nodes up in columns"
+            aria-label="Tidy up"
             onClick={() => {
               record();
               setNodes((ns) => tidy(ns, edges));
-              setTimeout(() => flow.fitView({ ...fitOptions, duration: 300 }), 50);
+              setTimeout(() => showGraph(300), 50);
             }}
           >
             <Icon name="tidy" /> <span className="wide-only">Tidy up</span>
@@ -527,12 +577,13 @@ function Editor({ active, onDirty }: { active: boolean; onDirty: (dirty: boolean
                     record();
                   }}
                   onSelectionDragStop={() => (dragging.current = false)}
-                  onBeforeDelete={async ({ nodes: gone }) => {
+                  onBeforeDelete={async ({ nodes: gone, edges: goneEdges }) => {
                     record();
+                    const deletion = past.current.at(-1);
                     if (gone.length)
                       toast(gone.length === 1 ? `Deleted "${gone[0].data.name}".` : `Deleted ${gone.length} nodes.`, {
                         kind: "info",
-                        action: { label: "Undo", run: undo },
+                        action: { label: "Undo", run: () => restore({ nodes: gone, edges: goneEdges }, deletion) },
                       });
                     return true;
                   }}
@@ -543,17 +594,16 @@ function Editor({ active, onDirty }: { active: boolean; onDirty: (dirty: boolean
                   selectNodesOnDrag={false}
                   deleteKeyCode={active ? ["Backspace", "Delete"] : null}
                   minZoom={0.2}
-                  fitView
-                  fitViewOptions={fitOptions}
                   proOptions={{ hideAttribution: true }}
                 >
                   <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="var(--grid)" />
-                  <Controls showInteractive={false} fitViewOptions={fitOptions} />
+                  {nodes.length > 0 && <Controls showInteractive={false} fitViewOptions={fitOptions} />}
                   {nodes.length > 0 && !selectedNode && (
                     <MiniMap pannable zoomable nodeColor={(n) => `var(--kind-${n.type})`} maskColor="var(--minimap-mask)" />
                   )}
                 </ReactFlow>
               </ProblemsContext>
+              {loaded && nodes.length > 0 && <AddMenu onAdd={(k) => add(k)} />}
               {looseEnd && (
                 <LooseEndMenu
                   end={looseEnd}
@@ -625,6 +675,47 @@ function Palette({ onAdd, disabled }: { onAdd: (kind: Kind) => void; disabled: b
   );
 }
 
+/** The palette as a button and a menu, for small and touch screens: icons alone don't say enough there. */
+function AddMenu({ onAdd }: { onAdd: (kind: Kind) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useDismiss(open, () => setOpen(false));
+  return (
+    <div className="add-menu" ref={ref}>
+      {open && (
+        <div className="menu">
+          {kindGroups.map((g) => (
+            <section key={g.title}>
+              <h3>{g.title}</h3>
+              {g.kinds.map((k) => (
+                <button
+                  key={k.type}
+                  type="button"
+                  className={`menu-item kind-${k.type}`}
+                  onClick={() => {
+                    setOpen(false);
+                    onAdd(k);
+                  }}
+                >
+                  <span className="kind-icon">
+                    <Icon name={k.icon} size={14} />
+                  </span>
+                  <span>
+                    {k.label}
+                    <span className="menu-hint">{k.hint}</span>
+                  </span>
+                </button>
+              ))}
+            </section>
+          ))}
+        </div>
+      )}
+      <button type="button" className="primary" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <Icon name={open ? "close" : "plus"} /> {open ? "Close" : "Add"}
+      </button>
+    </div>
+  );
+}
+
 /** What a connection can lead to, or come from, when it was let go over the empty canvas. */
 function LooseEndMenu({ end, type, canvas, onPick, onClose }: {
   end: LooseEnd;
@@ -677,7 +768,7 @@ function ProblemList({ nodes, problems, onSelect }: {
   const errors = [...problems.values()].some((list) => list.some((p) => p.level === "error"));
   return (
     <div className="menu-anchor" ref={ref}>
-      <button type="button" className={`ghost problems-button ${errors ? "error" : ""}`} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className={`ghost problems-button ${errors ? "error" : ""}`} aria-expanded={open} aria-label={`${problems.size} to finish`} onClick={() => setOpen((v) => !v)}>
         <Icon name={errors ? "warning" : "info"} /> <span>
           {problems.size}
           <span className="wide-only"> to finish</span>

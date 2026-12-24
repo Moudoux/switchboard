@@ -3,9 +3,12 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   api,
+  ApiError,
   describe,
+  formatMs,
   formatTime,
   priorityNames,
+  sentence,
   subscribe,
   timeAgo,
   type Delivery,
@@ -37,8 +40,8 @@ function summary(n: Notification): { label: string; kind: Kind } {
   if (n.routing === "received") return { label: "Routing", kind: "pending" };
   if (n.routing === "unrouted") return { label: "No route", kind: "muted" };
   if (n.routing === "duplicate") return { label: "Duplicate", kind: "muted" };
-  const { delivered, pending, held, skipped, failed } = n.deliveries;
-  if (pending > held) return { label: failed ? "Retrying" : "Sending", kind: "pending" };
+  const { delivered, pending, retrying, held, skipped, failed } = n.deliveries;
+  if (pending > held) return { label: retrying ? "Retrying" : "Sending", kind: "pending" };
   if (held > 0) return { label: "Held", kind: "held" };
   if (failed > 0) return { label: delivered ? "Partly failed" : "Failed", kind: "bad" };
   if (delivered === 0 && skipped > 0) return { label: "Skipped", kind: "muted" };
@@ -50,8 +53,8 @@ function deliveryState(d: Delivery): { label: string; kind: Kind } {
   if (d.status === "failed") return { label: "Failed", kind: "bad" };
   if (d.status === "skipped") return { label: "Skipped", kind: "muted" };
   if (d.status === "sending") return { label: "Sending", kind: "pending" };
-  if (d.attempts > 0) return { label: `Attempt ${d.attempts + 1} ${timeAgo(d.nextAttemptAt)}`, kind: "pending" };
-  if (d.heldUntil && d.heldUntil > Date.now()) return { label: `Held until ${formatTime(d.heldUntil)}`, kind: "held" };
+  if (d.attempts > 0) return { label: `Attempt ${d.attempts + 1} ${d.nextAttemptAt > Date.now() ? timeAgo(d.nextAttemptAt) : "is due"}`, kind: "pending" };
+  if (d.heldUntil && d.heldUntil > Date.now()) return { label: `Held until ${formatTime(d.heldUntil, false)}`, kind: "held" };
   return { label: "Queued", kind: "pending" };
 }
 
@@ -65,7 +68,10 @@ function dayName(ms: number): string {
   if (day === today.toDateString()) return "Today";
   today.setDate(today.getDate() - 1);
   if (day === today.toDateString()) return "Yesterday";
-  return new Date(ms).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  return new Date(ms).toLocaleDateString(undefined, {
+    weekday: "long", month: "long", day: "numeric",
+    year: new Date(ms).getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+  });
 }
 
 const selectedInUrl = () => new URLSearchParams(location.search).get("id") ?? undefined;
@@ -258,7 +264,7 @@ export function Notifications() {
           </div>
           {filtered && (
             <div className="filter-note">
-              <span>{target ? `Each status is for ${targets.find((t) => t.id === target)?.name ?? "this target"} only.` : "Showing matches only."}</span>
+              <span>{target ? `Each status shows how it went at ${targets.find((t) => t.id === target)?.name ?? "this target"}.` : "Some notifications are filtered out."}</span>
               <button type="button" className="link" onClick={clearFilters}>
                 Clear filters
               </button>
@@ -352,14 +358,14 @@ const isHttp = (url: string) => /^https?:\/\//i.test(url.trim());
 
 function Detail({ id, tick, onSelect }: { id: string; tick: number; onSelect: (id: string | undefined) => void }) {
   const [n, setN] = useState<NotificationDetail>();
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<{ text: string; gone: boolean }>();
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     try {
       setN(await api<NotificationDetail>(`/api/notifications/${encodeURIComponent(id)}`));
       setError(undefined);
     } catch (e) {
-      setError(describe(e));
+      setError({ text: describe(e), gone: e instanceof ApiError && e.status === 404 });
     }
   }, [id]);
   useEffect(() => void load(), [load, tick]);
@@ -373,7 +379,18 @@ function Detail({ id, tick, onSelect }: { id: string; tick: number; onSelect: (i
     return (
       <div className="detail">
         {back}
-        <Callout kind="error">Couldn't open this notification: {error}. It may have been deleted since.</Callout>
+        <Callout kind="error">
+          {error.gone ? (
+            "This notification has been deleted."
+          ) : (
+            <>
+              Couldn't open this notification: {error.text}.{" "}
+              <button type="button" className="link" onClick={() => void load()}>
+                Try again
+              </button>
+            </>
+          )}
+        </Callout>
       </div>
     );
   if (!n) return null;
@@ -507,15 +524,15 @@ function DeliveryCard({ d, childrenOf, onChange }: { d: Delivery; childrenOf: (d
             </button>
           )}
         </div>
-        {reason && <div className="delivery-reason">{reason}</div>}
+        {reason && <div className="delivery-reason">{sentence(reason)}</div>}
         {d.tries.length > 0 && (
           <ol className="attempts">
             {d.tries.map((a, i) => (
               <li key={i} className={a.ok ? "ok" : "bad"}>
                 <Icon name={a.ok ? "check" : "close"} size={14} />
                 <span className="attempt-time">{formatTime(a.startedAt)}</span>
-                <span className="attempt-result">{a.httpStatus ? `HTTP ${a.httpStatus}` : (a.error ?? (a.ok ? "Sent" : "Failed"))}</span>
-                <span className="attempt-duration">{a.durationMs} ms</span>
+                <span className="attempt-result">{a.httpStatus ? `HTTP ${a.httpStatus}` : sentence(a.error ?? (a.ok ? "Sent" : "Failed"))}</span>
+                <span className="attempt-duration">{formatMs(a.durationMs)}</span>
                 {a.response && !a.ok && <pre className="attempt-response">{a.response}</pre>}
               </li>
             ))}

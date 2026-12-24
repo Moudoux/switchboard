@@ -1,7 +1,7 @@
 import { StrictMode, useCallback, useEffect, useState, type MouseEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { api, describe } from "./api";
-import { type AuthStatus, Brand, Enroll, SignIn, takeSsoResult } from "./auth";
+import { type AuthStatus, Brand, Enroll, SignIn, takeSsoResult, Unreachable } from "./auth";
 import { FlowEditor } from "./flow/FlowEditor";
 import { Notifications } from "./Notifications";
 import { Settings } from "./Settings";
@@ -22,6 +22,7 @@ const ssoResult = takeSsoResult();
 
 function App() {
   const [status, setStatus] = useState<AuthStatus>();
+  const [unreachable, setUnreachable] = useState(false);
   const [page, setPage] = useState<Page>(currentPage);
   const [dirty, setDirty] = useState(false);
   // The editor stays loaded once it's been opened, so unsaved changes survive a look at another
@@ -31,8 +32,11 @@ function App() {
 
   const check = useCallback(() => {
     api<AuthStatus>("/api/auth/status")
-      .then(setStatus)
-      .catch(() => setStatus({ signedIn: false, hasPasskeys: true, hasIdentities: false, passkeyLogin: true, sso: null }));
+      .then((s) => {
+        setStatus(s);
+        setUnreachable(false);
+      })
+      .catch(() => setUnreachable(true));
   }, []);
   useEffect(check, [check]);
   useEffect(() => {
@@ -55,8 +59,8 @@ function App() {
     document.title = signedIn ? `${dirty ? "• " : ""}${label} · Switchboard` : "Switchboard";
   }, [page, signedIn, dirty]);
 
-  if (!status) return null;
-  if (enrollToken) return <Enroll token={enrollToken} sso={status.sso} onDone={check} />;
+  if (!status) return unreachable ? <Unreachable onRetry={check} /> : null;
+  if (enrollToken) return unreachable ? <Unreachable onRetry={check} /> : <Enroll token={enrollToken} sso={status.sso} onDone={check} />;
 
   const go = (e: MouseEvent, p: (typeof pages)[number]) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -79,6 +83,7 @@ function App() {
       await api("/api/auth/logout", { method: "POST" });
       setEditorOpen(false);
       setDirty(false);
+      setStatus((s) => s && { ...s, signedIn: false });
       check();
     } catch (e) {
       toast(`Couldn't sign out: ${describe(e)}`, { kind: "error" });
@@ -89,7 +94,11 @@ function App() {
     <>
       {!signedIn && (
         <div className="auth-layer">
-          <SignIn status={status} ssoResult={ssoResult} unsaved={editorOpen && dirty} onDone={check} />
+          {unreachable ? (
+            <Unreachable onRetry={check} />
+          ) : (
+            <SignIn status={status} ssoResult={ssoResult} unsaved={editorOpen && dirty} onDone={check} />
+          )}
         </div>
       )}
       {(signedIn || editorOpen) && (
@@ -113,7 +122,7 @@ function App() {
               ))}
             </nav>
             <div className="spacer" />
-            <button type="button" className="ghost" title="Sign out" onClick={signOut}>
+            <button type="button" className="ghost" title="Sign out" aria-label="Sign out" onClick={signOut}>
               <Icon name="signOut" /> <span className="wide-only">Sign out</span>
             </button>
           </header>

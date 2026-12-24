@@ -33,11 +33,15 @@ function usefulOps(field: string): Op[] {
   return field.startsWith("data.") ? (Object.keys(ops) as Op[]) : text;
 }
 
+const tagLabels: Partial<Record<Op, string>> = { contains: "include", not_contains: "don't include" };
+
 /** The comparisons that make sense for a field, always with the one it has now. */
 export function opsFor({ field, op }: Condition): { op: Op; label: string }[] {
   const useful = usefulOps(field);
-  const tagLabels: Partial<Record<Op, string>> = field === "tags" ? { contains: "include", not_contains: "don't include" } : {};
-  return (useful.includes(op) ? useful : [...useful, op]).map((o) => ({ op: o, label: tagLabels[o] ?? ops[o].label }));
+  return (useful.includes(op) ? useful : [...useful, op]).map((o) => ({
+    op: o,
+    label: (field === "tags" && tagLabels[o]) || ops[o].label,
+  }));
 }
 
 export const needsValue = (op: Op) => op !== "exists" && op !== "not_exists";
@@ -63,11 +67,15 @@ export function valueText(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+/** What a condition looks at, in the words of the side panel. */
+export const fieldName = (field: string) => (field.startsWith("data.") ? field.slice(5) : field === "url" ? "link" : field) || "…";
+
 /** A condition in a few words, for the card on the canvas. */
 export function conditionText(c: Condition): string {
-  const name = c.field.startsWith("data.") ? c.field.slice(5) : c.field === "url" ? "link" : c.field || "…";
-  if (!needsValue(c.op)) return `${name} ${ops[c.op].symbol}`;
+  const name = fieldName(c.field);
+  const symbol = (c.field === "tags" && tagLabels[c.op]) || ops[c.op].symbol;
+  if (!needsValue(c.op)) return `${name} ${symbol}`;
   const value = valueText(c.value);
   if (c.field === "priority") return `priority ${ops[c.op].symbol} ${value}${priorityNames[Number(value)] ? ` (${priorityNames[Number(value)].toLowerCase()})` : ""}`;
-  return `${name} ${ops[c.op].symbol} ${value || "…"}`;
+  return `${name} ${symbol} ${value || "…"}`;
 }

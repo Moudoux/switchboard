@@ -24,6 +24,8 @@ use crate::util::{now_ms, random_token, sha256_hex};
 const COOKIE: &str = "switchboard_session";
 const SESSION_DAYS: i64 = 30;
 const CEREMONY_TIMEOUT: Duration = Duration::from_secs(300);
+/// Ceremonies in progress at once; starting a sign-in needs no session, so this bounds the memory used.
+const MAX_CEREMONIES: usize = 1000;
 pub const ENROLL_MINUTES: i64 = 15;
 
 pub enum Ceremony {
@@ -236,12 +238,18 @@ fn credential_id(id: &CredentialID) -> String {
     }
 }
 
-fn put_ceremony(state: &AppState, ceremony: Ceremony) -> String {
+fn put_ceremony(state: &AppState, ceremony: Ceremony) -> ApiResult<String> {
     let id = random_token("");
     let mut all = state.ceremonies.lock().expect("ceremony lock");
     all.retain(|_, c| !c.expired());
+    if all.len() >= MAX_CEREMONIES {
+        return Err(ApiError::new(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "too many sign-ins in progress; try again in a few minutes",
+        ));
+    }
     all.insert(id.clone(), ceremony);
-    id
+    Ok(id)
 }
 
 fn take_ceremony(state: &AppState, id: &str) -> Option<Ceremony> {
@@ -285,7 +293,7 @@ async fn login_start(State(state): State<AppState>) -> ApiResult<Json<Value>> {
             state: auth,
             expires: Instant::now() + CEREMONY_TIMEOUT,
         },
-    );
+    )?;
     Ok(Json(json!({ "ceremony": ceremony, "options": options })))
 }
 
@@ -373,7 +381,7 @@ async fn register_start(
             enroll_hash,
             expires: Instant::now() + CEREMONY_TIMEOUT,
         },
-    );
+    )?;
     Ok(Json(json!({ "ceremony": ceremony, "options": options })))
 }
 
@@ -413,7 +421,7 @@ async fn register_finish(
         .webauthn
         .finish_passkey_registration(&req.credential, &reg)
         .map_err(webauthn_error)?;
-    let mut tx = state.db.begin().await?;
+    let mut tx = crate::db::begin_write(&state.db).await?;
     if let Some(hash) = &enroll_hash
         && !use_enroll_token(&mut tx, hash).await?
     {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, describe, formatDate, formatTime, timeAgo } from "./api";
+import { api, describe, formatDate, formatTime, sentence, timeAgo } from "./api";
 import { type AuthStatus, describeError, describeSso, guessDeviceName, registerPasskey, startSso } from "./auth";
 import { ask, Callout, Icon, type IconName, toast } from "./ui";
 
@@ -39,7 +39,7 @@ export function Settings({ sso, ssoResult }: { sso: AuthStatus["sso"]; ssoResult
       await api(path, { method: "DELETE" });
       toast(done);
     } catch (e) {
-      toast(describe(e), { kind: "error" });
+      toast(sentence(describe(e)), { kind: "error" });
     }
     await load();
   }

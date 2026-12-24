@@ -42,13 +42,15 @@ async fn route_logged(state: &AppState, id: &str) {
 
 /// Creates the deliveries for a notification. `again` routes one that was routed before, for
 /// redelivery; that is a deliberate send, so dedupe nodes and quiet hours don't stop it.
-pub async fn route(state: &AppState, id: &str, again: bool) -> sqlx::Result<usize> {
-    let mut tx = state.db.begin().await?;
+///
+/// Returns how many deliveries it made, or None when there is no such notification.
+pub async fn route(state: &AppState, id: &str, again: bool) -> sqlx::Result<Option<usize>> {
+    let mut tx = crate::db::begin_write(&state.db).await?;
     let n: Option<Notification> = sqlx::query_as("SELECT * FROM notifications WHERE id = ?")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
-    let Some(n) = n else { return Ok(0) };
+    let Some(n) = n else { return Ok(None) };
     let graph = state.graph();
     let now = now_ms();
 
@@ -115,6 +117,11 @@ pub async fn route(state: &AppState, id: &str, again: bool) -> sqlx::Result<usiz
     let priority = (!again).then_some(n.priority);
     let created =
         super::create_deliveries(state, &mut tx, id, &routing.targets, None, priority).await?;
+    if again && created == 0 {
+        // Nothing matches now, but what happened to it before still stands.
+        tx.rollback().await?;
+        return Ok(Some(0));
+    }
     let status = match (created, routing.duplicates.is_empty()) {
         (1.., _) => "routed",
         (0, false) => "duplicate",
@@ -133,13 +140,13 @@ pub async fn route(state: &AppState, id: &str, again: bool) -> sqlx::Result<usiz
     if claimed == 0 {
         // Routed already, by the startup scan or the channel; drop what this pass created.
         tx.rollback().await?;
-        return Ok(0);
+        return Ok(Some(0));
     }
     tx.commit().await?;
     tracing::debug!(notification = id, targets = created, status, "routed");
     state.wake.notify_one();
     state.emit("routed", id);
-    Ok(created)
+    Ok(Some(created))
 }
 
 /// A rough length of time for a note, such as "3 min" or "2 h".

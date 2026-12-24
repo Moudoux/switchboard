@@ -109,7 +109,7 @@ async fn put_graph(
     State(state): State<AppState>,
     Json(mut req): Json<PutGraph>,
 ) -> ApiResult<Json<Value>> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = crate::db::begin_write(&state.db).await?;
     let (current, stored) = crate::db::load_graph(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
@@ -250,6 +250,8 @@ fn summary(for_target: bool) -> String {
         "
     (SELECT COUNT(*) FROM deliveries d WHERE d.notification_id = n.id{only} AND d.status = 'delivered') AS delivered,
     (SELECT COUNT(*) FROM deliveries d WHERE d.notification_id = n.id{only} AND d.status IN ('pending', 'sending')) AS pending,
+    (SELECT COUNT(*) FROM deliveries d WHERE d.notification_id = n.id{only} AND d.status IN ('pending', 'sending')
+        AND d.attempts > 0) AS retrying,
     (SELECT COUNT(*) FROM deliveries d WHERE d.notification_id = n.id{only} AND d.status = 'pending'
         AND d.attempts = 0 AND d.held_until IS NOT NULL) AS held,
     (SELECT COUNT(*) FROM deliveries d WHERE d.notification_id = n.id{only} AND d.status = 'skipped') AS skipped,
@@ -267,6 +269,7 @@ struct Row {
     notes: Value,
     delivered: i64,
     pending: i64,
+    retrying: i64,
     held: i64,
     skipped: i64,
     failed: i64,
@@ -280,12 +283,22 @@ impl Row {
         v["deliveries"] = json!({
             "delivered": self.delivered,
             "pending": self.pending,
+            "retrying": self.retrying,
             "held": self.held,
             "skipped": self.skipped,
             "failed": self.failed,
         });
         v
     }
+}
+
+/// A LIKE pattern for text that contains `text` as it is, with `\` as the escape character.
+fn like_pattern(text: &str) -> String {
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
 }
 
 async fn list_notifications(
@@ -302,7 +315,7 @@ async fn list_notifications(
         sql.push_str(" AND n.source_id = ?2");
     }
     if q.q.is_some() {
-        sql.push_str(" AND (n.title LIKE ?3 OR n.body LIKE ?3)");
+        sql.push_str(" AND (n.title LIKE ?3 ESCAPE '\\' OR n.body LIKE ?3 ESCAPE '\\')");
     }
     if target.is_some() {
         sql.push_str(
@@ -324,7 +337,7 @@ async fn list_notifications(
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(q.before.unwrap_or(i64::MAX))
         .bind(&q.source)
-        .bind(q.q.as_ref().map(|s| format!("%{s}%")))
+        .bind(q.q.as_deref().map(like_pattern))
         .bind(limit)
         .bind(target)
         // An empty id matches nothing, so without one the page starts strictly before `before`.
@@ -408,7 +421,9 @@ async fn redeliver(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let created = engine::router::route(&state, &id, true).await?;
+    let created = engine::router::route(&state, &id, true)
+        .await?
+        .ok_or_else(|| ApiError::not_found("notification"))?;
     Ok(Json(json!({ "deliveries": created })))
 }
 
@@ -430,7 +445,7 @@ async fn retry_delivery(
             "that target is no longer in the graph",
         ));
     }
-    let mut tx = state.db.begin().await?;
+    let mut tx = crate::db::begin_write(&state.db).await?;
     engine::create_deliveries(&state, &mut tx, &notification_id, &[target_id], None, None).await?;
     tx.commit().await?;
     state.wake.notify_one();
@@ -518,6 +533,10 @@ async fn events(
         // A lagging client misses some events; it refreshes on the next one anyway.
         let e = e.ok()?;
         Some(Ok(SseEvent::default().json_data(e).unwrap_or_default()))
+    });
+    let mut stopping = state.stopping.subscribe();
+    let stream = futures::StreamExt::take_until(stream, async move {
+        let _ = stopping.wait_for(|stopping| *stopping).await;
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
@@ -742,6 +761,18 @@ mod tests {
         assert_eq!(all[0]["deliveries"]["pending"], 2);
         assert_eq!(all[0]["deliveries"]["skipped"], 1);
 
+        // Only a delivery that has been tried counts as retrying.
+        assert_eq!(all[0]["deliveries"]["retrying"], 0);
+        sqlx::query(
+            "UPDATE deliveries SET attempts = 1 WHERE notification_id = ? AND target_id = 'phone'",
+        )
+        .bind(all[0]["id"].as_str())
+        .execute(&state.db)
+        .await
+        .unwrap();
+        let tried = list(&state, None, None).await;
+        assert_eq!(tried[0]["deliveries"]["retrying"], 1);
+
         // Filtering by target, with that target's own counts.
         let phone = list(&state, Some("phone"), None).await;
         assert_eq!(phone.len(), 2, "the repeat never reached the phone");
@@ -853,5 +884,176 @@ mod tests {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
+    }
+
+    async fn clean_up(state: AppState, path: std::path::PathBuf) {
+        state.db.close().await;
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    /// Source → `first`, which falls back to `second`, and that back to `first`.
+    fn fallback_graph() -> Value {
+        json!({
+            "nodes": [
+                {"id": "src", "type": "source", "data": {"name": "Backup"}},
+                {"id": "first", "type": "discord", "data": {"name": "First", "webhookUrl": "http://x", "username": "clean"}},
+                {"id": "second", "type": "ntfy", "data": {"name": "Second", "topic": "alerts"}}
+            ],
+            "edges": [
+                {"id": "e1", "source": "src", "target": "first"},
+                {"id": "e2", "source": "first", "target": "second", "sourceHandle": "fallback"},
+                {"id": "e3", "source": "second", "target": "first", "sourceHandle": "fallback"}
+            ]
+        })
+    }
+
+    #[tokio::test]
+    async fn a_retry_has_fallbacks_of_its_own() {
+        let (state, path) = state(fallback_graph()).await;
+        let id = notify(&state, "Disk full", 3).await;
+        // Gives up on the newest delivery, as the worker would, and returns how many were made.
+        let fall_back = async |to: &str| {
+            // Rounds are told apart by the millisecond they started in.
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            let parent: String =
+                sqlx::query_scalar("SELECT id FROM deliveries ORDER BY id DESC LIMIT 1")
+                    .fetch_one(&state.db)
+                    .await
+                    .unwrap();
+            sqlx::query("UPDATE deliveries SET status = 'failed' WHERE id = ?")
+                .bind(&parent)
+                .execute(&state.db)
+                .await
+                .unwrap();
+            let mut tx = crate::db::begin_write(&state.db).await.unwrap();
+            let created = engine::create_deliveries(
+                &state,
+                &mut tx,
+                &id,
+                &[to.to_string()],
+                Some(&parent),
+                Some(3),
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            (created, parent)
+        };
+        let (created, first) = fall_back("second").await;
+        assert_eq!(created, 1);
+        assert_eq!(fall_back("first").await.0, 0, "they point at each other");
+
+        // "Try again" on one, then "Send again" for all of it: the fallback works each time.
+        assert!(
+            retry_delivery(State(state.clone()), Path(first))
+                .await
+                .is_ok()
+        );
+        assert_eq!(fall_back("second").await.0, 1);
+        assert_eq!(fall_back("first").await.0, 0);
+        assert!(
+            redeliver(State(state.clone()), Path(id.clone()))
+                .await
+                .is_ok()
+        );
+        assert_eq!(fall_back("second").await.0, 1);
+        assert_eq!(fall_back("first").await.0, 0);
+        clean_up(state, path).await;
+    }
+
+    #[tokio::test]
+    async fn sending_again_to_nobody_changes_nothing() {
+        let (state, path) = state(fallback_graph()).await;
+        let id = notify(&state, "Disk full", 3).await;
+        let mut graph = (*state.graph()).clone();
+        graph.edges.clear();
+        state.set_graph(graph);
+        let Json(r) = redeliver(State(state.clone()), Path(id)).await.unwrap();
+        assert_eq!(r["deliveries"], 0);
+        assert_eq!(list(&state, None, None).await[0]["routing"], "routed");
+        assert!(
+            redeliver(State(state.clone()), Path("other".into()))
+                .await
+                .is_err()
+        );
+        clean_up(state, path).await;
+    }
+
+    #[tokio::test]
+    async fn search_takes_wildcards_literally() {
+        let (state, path) = state(fallback_graph()).await;
+        for title in ["Disk 90% full", "Disk 90 GB full", r"C:\backup_1"] {
+            notify(&state, title, 3).await;
+        }
+        for (q, expected) in [
+            ("90%", vec!["Disk 90% full"]),
+            ("disk", vec!["Disk 90 GB full", "Disk 90% full"]),
+            ("_", vec![r"C:\backup_1"]),
+            (r"\", vec![r"C:\backup_1"]),
+        ] {
+            let query = ListQuery {
+                limit: None,
+                before: None,
+                before_id: None,
+                source: None,
+                target: None,
+                status: None,
+                q: Some(q.into()),
+            };
+            let Json(rows) = list_notifications(State(state.clone()), Query(query))
+                .await
+                .unwrap();
+            assert_eq!(titles(rows.as_array().unwrap()), expected, "{q}");
+        }
+        clean_up(state, path).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn routing_waits_for_other_writers() {
+        let (state, path) = state(fallback_graph()).await;
+        // Other connections commit all the time, as the ingest handler does.
+        let writers: Vec<_> = (0..3)
+            .map(|w| {
+                let db = state.db.clone();
+                tokio::spawn(async move {
+                    for i in 0..200 {
+                        crate::db::set_setting(&db, &format!("w{w}"), &i.to_string())
+                            .await
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for i in 0..100 {
+            // Panics when routing fails.
+            notify(&state, &format!("n{i}"), 3).await;
+        }
+        for w in writers {
+            w.await.unwrap();
+        }
+        assert_eq!(list(&state, Some("first"), None).await.len(), 50);
+        clean_up(state, path).await;
+    }
+
+    #[tokio::test]
+    async fn event_streams_end_when_the_server_stops() {
+        use axum::response::IntoResponse;
+
+        let (state, path) = state(fallback_graph()).await;
+        let body = events(State(state.clone()))
+            .await
+            .into_response()
+            .into_body();
+        state.emit("routed", "n1");
+        state.stopping.send_replace(true);
+        let read = axum::body::to_bytes(body, 10_000);
+        tokio::time::timeout(std::time::Duration::from_secs(5), read)
+            .await
+            .expect("the stream ends")
+            .unwrap();
+        clean_up(state, path).await;
     }
 }

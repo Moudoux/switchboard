@@ -17,8 +17,9 @@ use crate::quiet_hours::Verdict;
 use crate::state::AppState;
 use crate::util::now_ms;
 
-/// Creates a pending delivery to each target for a notification, skipping targets it already has
-/// one for when `parent_id` is set (so fallbacks that point at each other don't loop).
+/// Creates a pending delivery to each target for a notification. With `parent_id` (a fallback),
+/// targets that got one since the first delivery of its chain are skipped, so fallbacks that point
+/// at each other don't loop. Older ones don't count: a manual send or retry has its own fallbacks.
 ///
 /// With `priority`, the targets' quiet hours apply: a delivery is held until they end, or created
 /// already `skipped`. Without it (a manual send or retry), it is sent now.
@@ -37,12 +38,21 @@ pub async fn create_deliveries(
         let Some(target) = graph.target(target_id) else {
             continue;
         };
-        if parent_id.is_some() {
+        if let Some(parent_id) = parent_id {
+            // The chain itself always counts, in case the clock was set back while it ran.
             let existing: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM deliveries WHERE notification_id = ? AND target_id = ?",
+                "WITH RECURSIVE chain (id, parent_id, created_at) AS (
+                   SELECT id, parent_id, created_at FROM deliveries WHERE id = ?3
+                   UNION ALL
+                   SELECT d.id, d.parent_id, d.created_at FROM deliveries d JOIN chain c ON d.id = c.parent_id
+                 )
+                 SELECT COUNT(*) FROM deliveries WHERE notification_id = ?1 AND target_id = ?2 AND
+                   (id IN (SELECT id FROM chain)
+                    OR created_at >= (SELECT created_at FROM chain WHERE parent_id IS NULL))",
             )
             .bind(notification_id)
             .bind(target_id)
+            .bind(parent_id)
             .fetch_one(&mut *tx)
             .await?;
             if existing > 0 {
@@ -147,7 +157,7 @@ async fn cleanup_dedup(state: &AppState) -> sqlx::Result<()> {
             )
         })
         .collect();
-    let mut tx = state.db.begin().await?;
+    let mut tx = crate::db::begin_write(&state.db).await?;
     let nodes: Vec<String> = sqlx::query_scalar("SELECT DISTINCT node_id FROM dedup_keys")
         .fetch_all(&mut *tx)
         .await?;

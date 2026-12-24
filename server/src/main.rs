@@ -106,8 +106,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             "single sign-on is on"
         );
     }
-    axum::serve(listener, api::router(state))
-        .with_graceful_shutdown(shutdown())
+    axum::serve(listener, api::router(state.clone()))
+        .with_graceful_shutdown(async move {
+            shutdown().await;
+            state.stopping.send_replace(true);
+        })
         .await?;
     tracing::info!("stopped");
     Ok(())

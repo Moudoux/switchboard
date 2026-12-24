@@ -550,7 +550,7 @@ async fn execute(
         }
         builder = builder.body(request.body.clone());
     }
-    let response = match builder.send().await {
+    let mut response = match builder.send().await {
         Ok(r) => r,
         Err(e) => {
             let retryable = !e.is_builder();
@@ -566,13 +566,8 @@ async fn execute(
         .headers()
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .map(|s| Duration::from_secs_f64(s.clamp(0.0, 86_400.0)));
-    let text = response.text().await.unwrap_or_default();
-    let mut text: String = text.chars().take(MAX_RESPONSE).collect();
-    if text.len() == MAX_RESPONSE {
-        text.push('…');
-    }
+        .and_then(parse_retry_after);
+    let text = read_start(&mut response).await;
     let ok = status.is_success();
     let code = status.as_u16();
     Outcome {
@@ -586,6 +581,32 @@ async fn execute(
         retry_after,
         request: Some(request),
     }
+}
+
+/// A Retry-After in seconds, at most a day. The form with a date isn't supported.
+fn parse_retry_after(value: &str) -> Option<Duration> {
+    let secs: f64 = value.trim().parse().ok()?;
+    // "nan" parses too, and `clamp` lets it through.
+    secs.is_finite()
+        .then(|| Duration::from_secs_f64(secs.clamp(0.0, 86_400.0)))
+}
+
+/// The first `MAX_RESPONSE` characters of an answer, with an ellipsis when there is more. The rest
+/// isn't read, so a target can't fill the memory.
+async fn read_start(response: &mut reqwest::Response) -> String {
+    let mut bytes = Vec::new();
+    // A character is at most four bytes.
+    while bytes.len() <= MAX_RESPONSE * 4
+        && let Ok(Some(chunk)) = response.chunk().await
+    {
+        bytes.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut start: String = text.chars().take(MAX_RESPONSE).collect();
+    if start.len() < text.len() {
+        start.push('…');
+    }
+    start
 }
 
 /// A short reason, such as "can't connect: Connection refused (os error 111)". reqwest's own text
@@ -612,6 +633,35 @@ fn describe(e: &reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_retry_after() {
+        assert_eq!(
+            parse_retry_after(" 2.5 "),
+            Some(Duration::from_millis(2500))
+        );
+        assert_eq!(parse_retry_after("-1"), Some(Duration::ZERO));
+        assert_eq!(parse_retry_after("1e99"), Some(Duration::from_secs(86_400)));
+        for bad in ["nan", "inf", "", "Wed, 21 Oct 2026 07:28:00 GMT"] {
+            assert_eq!(parse_retry_after(bad), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_the_start_of_a_long_answer() {
+        let read = async |body: String| {
+            read_start(&mut reqwest::Response::from(axum::http::Response::new(
+                body,
+            )))
+            .await
+        };
+        // Characters count, not bytes, and only an answer that was cut gets the ellipsis.
+        let fits = "å".repeat(MAX_RESPONSE);
+        assert_eq!(read(fits.clone()).await, fits);
+        assert_eq!(read(format!("{fits}å")).await, format!("{fits}…"));
+        assert_eq!(read("x".repeat(100_000)).await.chars().count(), 2_001);
+        assert_eq!(read(String::new()).await, "");
+    }
 
     #[test]
     fn renders_apprise_requests() {

@@ -39,6 +39,7 @@ pub const CALLBACK_PATH: &str = "/api/auth/oidc/callback";
 const FLOW_TIMEOUT: Duration = Duration::from_secs(600);
 /// Sign-ins in progress at once; starting one needs no session, so this bounds the memory used.
 const MAX_FLOWS: usize = 1000;
+
 /// The configured provider and the sign-ins in progress.
 pub struct Oidc {
     config: OidcConfig,
@@ -353,7 +354,7 @@ async fn finish(state: &AppState, flow: Option<Flow>, query: Callback) -> Result
             .map_err(db_error)?
             .rows_affected();
             if found == 0 && oidc.auto_register() {
-                let mut tx = state.db.begin().await.map_err(db_error)?;
+                let mut tx = crate::db::begin_write(&state.db).await.map_err(db_error)?;
                 link(&mut *tx, &identity).await.map_err(db_error)?;
                 tx.commit().await.map_err(db_error)?;
                 tracing::info!(
@@ -388,7 +389,7 @@ async fn finish(state: &AppState, flow: Option<Flow>, query: Callback) -> Result
             Ok(false)
         }
         Purpose::Enroll { enroll_hash } => {
-            let mut tx = state.db.begin().await.map_err(db_error)?;
+            let mut tx = crate::db::begin_write(&state.db).await.map_err(db_error)?;
             if !auth::use_enroll_token(&mut tx, &enroll_hash)
                 .await
                 .map_err(db_error)?
