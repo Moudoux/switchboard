@@ -1,4 +1,4 @@
-# Next session (updated 2026-12-22)
+# Next session (updated 2026-12-24)
 
 ## State
 
@@ -103,6 +103,13 @@ The same baseline as CashPulse, Ferrofluid, Tidemark and Driftwatch.
 - **From AgentMail's docs** (`/knowledge-base/rate-limits.md`, `/knowledge-base/agent-sign-up-limits.md`): the limit is per account, each recipient is one email, and the refusal is a 429 with `Daily send limit exceeded`, which is now final instead of retried. When its day starts isn't documented; we use midnight UTC.
 - **GUI:** `GET /api/email-usage`, refreshed on the `usage` event, shown on the card and in the side panel.
 - **Not verified:** against the real AgentMail, including the text of its 429.
+
+### GUI consistency and phones (2026-12-24, not released yet)
+
+- **Phones:** the toolbar fits down to 320 px (it used to push Save off the screen as soon as there were changes), page names show under their icons, and an **Add** button with names and hints stands in for the icon-only palette on small and touch screens. A graph that would be too small to read when fitted starts at its left end at a readable zoom (`showGraph` in `FlowEditor.tsx`). Touch targets are at least 36 px, and every field is 16 px, so iOS doesn't zoom in on focus.
+- **History:** `/api/notifications` also counts `retrying` deliveries (tried at least once), so the list no longer says "Sending" for a retry.
+- **Errors:** a server that can't be reached says so, instead of showing the sign-in page or a JSON parse error. `problems.ts` now also catches icon URLs, unnamed headers, quiet hours without days, Apprise keys and names Discord refuses.
+- **Checked** in headless Chromium with a scripted tour: 320, 390, 844×390, 900, 1024 (touch), 1280 and 1440 px, in light and dark. **Not verified:** a real phone, and Safari.
 
 ## Next steps, in order
 

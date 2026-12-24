@@ -13,8 +13,10 @@ import {
   type MonitorData,
   type NodeType,
   type NtfyData,
+  type SourceData,
+  type TargetData,
 } from "../api";
-import { needsValue, valueText } from "./conditions";
+import { fieldName, needsValue, valueText } from "./conditions";
 
 /** `error`: the server refuses to save it. `hint`: it saves, but probably isn't finished. */
 export type Problem = { level: "error" | "hint"; text: string };
@@ -37,15 +39,18 @@ export function problemsOf(node: Node, edges: Edge[], hasToken: boolean): Proble
 
   if (!String(data.name ?? "").trim()) error("Give it a name.");
   switch (type) {
-    case "source":
+    case "source": {
+      const icon = (data as SourceData).icon?.trim();
+      if (icon && !isUrl(icon)) error("The icon has to be a web address, starting with https:// or http://.");
       if (!hasToken) hint("Make a token, so a project can send to this source.");
       break;
+    }
     case "filter":
       for (const c of (data as FilterData).conditions) {
         if (!c.field || c.field === "data.") error("Fill in which data field a condition looks at.");
         else if (needsValue(c.op) && valueText(c.value).trim() === "") {
-          if (["gt", "gte", "lt", "lte"].includes(c.op)) error(`Fill in a number for the ${c.field} condition.`);
-          else hint(`The ${c.field} condition has no value to compare with.`);
+          if (["gt", "gte", "lt", "lte"].includes(c.op)) error(`Fill in a number for the ${fieldName(c.field)} condition.`);
+          else hint(`The ${fieldName(c.field)} condition has no value to compare with.`);
         }
       }
       break;
@@ -54,6 +59,7 @@ export function problemsOf(node: Node, edges: Edge[], hasToken: boolean): Proble
       break;
     case "discord":
       if (!isUrl((data as DiscordData).webhookUrl)) error("Paste the channel's webhook URL.");
+      if (/discord|clyde/i.test((data as DiscordData).username)) error('Discord refuses names with "discord" or "clyde" in them. Change what it posts as.');
       break;
     case "ntfy": {
       const d = data as NtfyData;
@@ -77,7 +83,9 @@ export function problemsOf(node: Node, edges: Edge[], hasToken: boolean): Proble
     case "apprise": {
       const d = data as AppriseData;
       if (!isUrl(d.url)) error("Fill in the Apprise API server's address.");
-      if (!d.key.trim() && !d.urls.some((u) => u.trim())) error("Add an Apprise URL, or use a saved configuration.");
+      if (!d.key.trim() && !d.urls.some((u) => u.trim()))
+        error(d.urls.length ? "Add an Apprise URL, or use a saved configuration." : "Fill in the configuration's key.");
+      else if (d.key.trim() && !/^[-\w]{1,128}$/.test(d.key.trim())) error("A configuration key is 1–128 letters, digits, _ or -.");
       break;
     }
     case "http": {
@@ -85,6 +93,14 @@ export function problemsOf(node: Node, edges: Edge[], hasToken: boolean): Proble
       if (!url || /^https?:\/\/$/.test(url)) error("Fill in the URL to send to.");
       break;
     }
+  }
+  if (type === "http" || type === "apprise") {
+    if ((data as HttpData | AppriseData).headers.some((h) => !h.name.trim())) error("Give each header a name, or remove it.");
+  }
+  if (isTarget(type)) {
+    const quiet = (data as TargetData).quietHours;
+    if (quiet?.enabled && !quiet.days.length) error("Pick at least one day for the quiet hours.");
+    if (quiet?.enabled && (!quiet.start || !quiet.end)) error("Fill in when the quiet hours start and end.");
   }
   if (type !== "source" && !edges.some((e) => e.target === node.id))
     hint(isTarget(type) ? "Nothing is connected to it, so it gets no notifications." : "Nothing is connected to its input.");

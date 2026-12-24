@@ -8,8 +8,10 @@ import {
   FREE_DAILY_EMAILS,
   formatDate,
   formatDuration,
+  formatMs,
   isTarget,
   priorityNames,
+  sentence,
   type AgentMailData,
   type AppriseData,
   type Condition,
@@ -216,7 +218,7 @@ function SourceForm({ id, data, saved, token, onChange, onSave, onTokenCreated }
       setNewToken(r.token);
       onTokenCreated().catch(() => {});
     } catch (e) {
-      setError(describe(e));
+      setError(sentence(describe(e)));
     } finally {
       setBusy(false);
     }
@@ -604,7 +606,7 @@ function AgentMailForm({ id, data, onChange }: Props & { data: AgentMailData }) 
       >
         <SecretInput
           value={data.apiKey}
-          placeholder={data.apiKeySet ? "Saved. Type a new one to replace it" : "am_…"}
+          placeholder={data.apiKeySet ? "Saved. Type to replace it" : "am_…"}
           onChange={(apiKey) => set({ apiKey })}
         />
       </Field>
@@ -831,12 +833,13 @@ function Headers({ headers, onChange }: { headers: HttpData["headers"]; onChange
 function TemplateHelp() {
   const variables: [string, string][] = [
     ["n.title, n.body", "The text, or nothing"],
-    ["n.text", "The body, or the title without one"],
+    ["n.text", "The body, or the title if there's no body"],
     ["n.priority", "1 to 5"],
     ["n.tags", "A list"],
-    ["n.url, n.icon", "The addresses, or nothing"],
+    ["n.url, n.icon", "The link and the icon's URL, or nothing"],
     ["n.data.…", "Anything in the data"],
-    ["n.source.name", "The source; also n.source.id"],
+    ["n.source.name", "The source's name"],
+    ["n.source.id", "The source's id"],
     ["n.receivedAt", "When it arrived"],
     ["n.id", "The notification's id"],
   ];
@@ -939,13 +942,13 @@ function QuietHoursSection({ value: quiet, onChange }: { value: QuietHours; onCh
             </div>
           </FieldSet>
           <div className="columns">
-            <Field label="Meanwhile">
+            <Field label="During quiet hours">
               <select value={quiet.action} onChange={(e) => set({ action: e.target.value as QuietHours["action"] })}>
-                <option value="hold">Hold until the end</option>
+                <option value="hold">Hold until after</option>
                 <option value="drop">Drop them</option>
               </select>
             </Field>
-            <Field label="Still send">
+            <Field label="Still let through">
               <select
                 value={quiet.minPriority ?? ""}
                 onChange={(e) => set({ minPriority: e.target.value ? Number(e.target.value) : null })}
@@ -989,7 +992,7 @@ function TestTarget({ id, type, data }: Omit<TargetProps, "onChange">) {
       };
       setOutcome(await api<TestOutcome>("/api/test", { method: "POST", json: { id, type, target: data, notification } }));
     } catch (e) {
-      setOutcome({ failed: describe(e) });
+      setOutcome({ failed: sentence(describe(e)) });
     } finally {
       setTesting(false);
     }
@@ -1012,7 +1015,7 @@ function TestTarget({ id, type, data }: Omit<TargetProps, "onChange">) {
           className="mono"
           aria-label="Icon URL for the test"
           value={icon}
-          placeholder="Icon URL for the test (optional)"
+          placeholder="Icon URL (optional)"
           onChange={(e) => setIcon(e.target.value)}
         />
       )}
@@ -1022,9 +1025,9 @@ function TestTarget({ id, type, data }: Omit<TargetProps, "onChange">) {
           <strong>{outcome.ok ? "Delivered" : "Failed"}</strong>{" "}
           <span className="muted">
             {outcome.httpStatus ? `HTTP ${outcome.httpStatus}, ` : ""}
-            {outcome.durationMs} ms
+            {formatMs(outcome.durationMs)}
           </span>
-          {outcome.error && <div>{outcome.error}</div>}
+          {outcome.error && <div>{sentence(outcome.error)}</div>}
           {outcome.request && (
             <details>
               <summary>What was sent</summary>

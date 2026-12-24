@@ -12,14 +12,26 @@ export class ApiError extends Error {
 
 export async function api<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, ...rest } = init;
-  const res = await fetch(path, {
-    ...rest,
-    credentials: "same-origin",
-    headers: json !== undefined ? { "Content-Type": "application/json", ...rest.headers } : rest.headers,
-    body: json !== undefined ? JSON.stringify(json) : rest.body,
-  });
-  const text = await res.text();
-  const body = text ? JSON.parse(text) : null;
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(path, {
+      ...rest,
+      credentials: "same-origin",
+      headers: json !== undefined ? { "Content-Type": "application/json", ...rest.headers } : rest.headers,
+      body: json !== undefined ? JSON.stringify(json) : rest.body,
+    });
+    text = await res.text();
+  } catch {
+    throw new Error("the server can't be reached");
+  }
+  // A proxy in front of the server answers with a page of its own when the server is down.
+  let body;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    throw new ApiError(res.ok ? "the server's answer couldn't be read" : `the server can't be reached (HTTP ${res.status})`, res.status);
+  }
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new Event("signed-out"));
     throw new ApiError(body?.error ?? `HTTP ${res.status}`, res.status, body?.details ?? []);
@@ -177,7 +189,7 @@ export type Notification = {
   /** Why routing turned out as it did, such as a dedupe node's verdict. */
   notes: { text: string; notificationId?: string }[];
   /** Counts for the target filtered on, when there is one. */
-  deliveries: { delivered: number; pending: number; held: number; skipped: number; failed: number };
+  deliveries: { delivered: number; pending: number; retrying: number; held: number; skipped: number; failed: number };
 };
 
 export type TargetOption = { id: string; name: string; inGraph: boolean };
@@ -226,6 +238,9 @@ export function describe(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** The server's messages start in lower case, to follow a colon. This makes one stand on its own. */
+export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
 export function timeAgo(ms: number): string {
   const s = Math.round((Date.now() - ms) / 1000);
   if (s < 0) return `in ${roughDuration(-s)}`;
@@ -235,8 +250,10 @@ export function timeAgo(ms: number): string {
 
 function roughDuration(s: number): string {
   if (s < 60) return `${s} s`;
-  if (s < 3600) return `${Math.round(s / 60)} min`;
-  if (s < 86400) return `${Math.round(s / 3600)} h`;
+  const minutes = Math.round(s / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.round(s / 3600);
+  if (hours < 24) return `${hours} h`;
   const days = Math.round(s / 86400);
   return days === 1 ? "1 day" : `${days} days`;
 }
@@ -252,12 +269,15 @@ export function formatDuration(s: number): string {
   return parts.map(([n, unit]) => `${n} ${unit}`).join(" ") || "0 s";
 }
 
-/** A date and time to the second, with the year only when it isn't this one. */
-export function formatTime(ms: number): string {
+/** How long a request took: "412 ms" or "10.2 s". */
+export const formatMs = (ms: number) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
+
+/** A date and time to the second unless told otherwise, with the year only when it isn't this one. */
+export function formatTime(ms: number, seconds = true): string {
   const d = new Date(ms);
   return d.toLocaleString(undefined, {
     year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
-    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: seconds ? "2-digit" : undefined,
   });
 }
 

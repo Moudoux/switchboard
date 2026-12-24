@@ -133,7 +133,7 @@ function GroupNode({ id, data, selected }: NodeProps<Node<GroupData, "group">>) 
   const members = useNodeConnections({ handleType: "source" }).length;
   return (
     <Card id={id} type="group" name={data.name} selected={selected}>
-      {members > 0 && <div className="node-line">sends to {members === 1 ? "1 node" : `all ${members}`}</div>}
+      {members > 0 && <div className="node-line">sends to {members === 1 ? "1 node" : `${members} nodes`}</div>}
     </Card>
   );
 }

@@ -250,6 +250,8 @@ fn summary(for_target: bool) -> String {
         "
     (SELECT COUNT(*) FROM deliveries d WHERE d.notification_id = n.id{only} AND d.status = 'delivered') AS delivered,
     (SELECT COUNT(*) FROM deliveries d WHERE d.notification_id = n.id{only} AND d.status IN ('pending', 'sending')) AS pending,
+    (SELECT COUNT(*) FROM deliveries d WHERE d.notification_id = n.id{only} AND d.status IN ('pending', 'sending')
+        AND d.attempts > 0) AS retrying,
     (SELECT COUNT(*) FROM deliveries d WHERE d.notification_id = n.id{only} AND d.status = 'pending'
         AND d.attempts = 0 AND d.held_until IS NOT NULL) AS held,
     (SELECT COUNT(*) FROM deliveries d WHERE d.notification_id = n.id{only} AND d.status = 'skipped') AS skipped,
@@ -267,6 +269,7 @@ struct Row {
     notes: Value,
     delivered: i64,
     pending: i64,
+    retrying: i64,
     held: i64,
     skipped: i64,
     failed: i64,
@@ -280,6 +283,7 @@ impl Row {
         v["deliveries"] = json!({
             "delivered": self.delivered,
             "pending": self.pending,
+            "retrying": self.retrying,
             "held": self.held,
             "skipped": self.skipped,
             "failed": self.failed,
@@ -741,6 +745,18 @@ mod tests {
         assert_eq!(all[0]["deliveries"]["held"], 0);
         assert_eq!(all[0]["deliveries"]["pending"], 2);
         assert_eq!(all[0]["deliveries"]["skipped"], 1);
+
+        // Only a delivery that has been tried counts as retrying.
+        assert_eq!(all[0]["deliveries"]["retrying"], 0);
+        sqlx::query(
+            "UPDATE deliveries SET attempts = 1 WHERE notification_id = ? AND target_id = 'phone'",
+        )
+        .bind(all[0]["id"].as_str())
+        .execute(&state.db)
+        .await
+        .unwrap();
+        let tried = list(&state, None, None).await;
+        assert_eq!(tried[0]["deliveries"]["retrying"], 1);
 
         // Filtering by target, with that target's own counts.
         let phone = list(&state, Some("phone"), None).await;

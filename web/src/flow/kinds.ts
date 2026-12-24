@@ -34,7 +34,7 @@ export const kindGroups: { title: string; kinds: Kind[] }[] = [
     title: "Route",
     kinds: [
       { type: "filter", label: "Filter", icon: "filter", hint: "Split by priority, tags, text or data", make: newFilter },
-      { type: "dedup", label: "Dedupe", icon: "dedup", hint: "Let repeats through only once in a while", make: newDedup },
+      { type: "dedup", label: "Dedupe", icon: "dedup", hint: "Skip repeats of the same notification", make: newDedup },
       { type: "group", label: "Group", icon: "group", hint: "Send to several targets at once", make: newGroup },
     ],
   },
